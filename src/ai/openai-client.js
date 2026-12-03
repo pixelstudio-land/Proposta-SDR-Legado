@@ -117,7 +117,7 @@ class OpenAiEngine {
    * Realiza auditoria cognitiva na bio de um perfil de Instagram
    */
   async auditProfileBio(bioText, username = '', userId = null) {
-    const { systemPrompt, userPrompt } = getProfileAuditorPrompt(username, bioText);
+    const { systemPrompt, userPrompt } = getProfileAuditorPrompt(username, bioText, userId);
 
     try {
       const rawResponse = await this.generateChatCompletion([
@@ -150,7 +150,7 @@ class OpenAiEngine {
    * Gera cold DM personalizada para disparo no Outbound
    */
   async generateColdDM(targetData, userId = null) {
-    const { systemPrompt, userPrompt } = getColdCopywriterPrompt(targetData);
+    const { systemPrompt, userPrompt } = getColdCopywriterPrompt(targetData, userId);
 
     const message = await this.generateChatCompletion([
       { role: 'system', content: systemPrompt },

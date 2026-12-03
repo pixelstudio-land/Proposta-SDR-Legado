@@ -157,6 +157,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const usersTableBody = document.getElementById('usersTableBody');
   const usersBadgeCount = document.getElementById('usersBadgeCount');
   const btnRefreshUsers = document.getElementById('btnRefreshUsers');
+  const editUserBox = document.getElementById('editUserBox');
+  const formEditUser = document.getElementById('formEditUser');
+  const editUserId = document.getElementById('editUserId');
+  const editUserEmailLabel = document.getElementById('editUserEmailLabel');
+  const editUserPassword = document.getElementById('editUserPassword');
+  const editUserMaxChips = document.getElementById('editUserMaxChips');
+  const editUserRole = document.getElementById('editUserRole');
+  const btnSaveEditUser = document.getElementById('btnSaveEditUser');
+  const btnCancelEditUser = document.getElementById('btnCancelEditUser');
+  const editUserFeedback = document.getElementById('editUserFeedback');
 
   // Aba 1 - Bloco 1: Conta Principal Oficial
   const formOfficialSettings = document.getElementById('formOfficialSettings');
@@ -205,6 +215,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const cfgInstaColdTemplate = document.getElementById('cfgInstaColdTemplate');
   const cfgAmandaInbound = document.getElementById('cfgAmandaInbound');
   const cfgAmandaOutbound = document.getElementById('cfgAmandaOutbound');
+  const cfgAiAgentName = document.getElementById('cfgAiAgentName');
+  const cfgCompanyName = document.getElementById('cfgCompanyName');
+  const cfgCompanyContext = document.getElementById('cfgCompanyContext');
+  const cfgAiQualificationRules = document.getElementById('cfgAiQualificationRules');
   const btnResetTemplates = document.getElementById('btnResetTemplates');
   const btnSaveConfig = document.getElementById('btnSaveConfig');
   const configFeedback = document.getElementById('configFeedback');
@@ -1302,6 +1316,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!data.success || !data.config) return;
 
       const c = data.config;
+      if (cfgAiAgentName && c.AI_AGENT_NAME !== undefined) cfgAiAgentName.value = c.AI_AGENT_NAME;
+      if (cfgCompanyName && c.COMPANY_NAME !== undefined) cfgCompanyName.value = c.COMPANY_NAME;
+      if (cfgCompanyContext && c.COMPANY_CONTEXT !== undefined) cfgCompanyContext.value = c.COMPANY_CONTEXT;
+      if (cfgAiQualificationRules && c.AI_QUALIFICATION_RULES !== undefined) cfgAiQualificationRules.value = c.AI_QUALIFICATION_RULES;
       if (c.OPENAI_API_KEY && cfgOpenAiKey) cfgOpenAiKey.value = c.OPENAI_API_KEY;
       if (c.SDR_NOTIFICATION_PHONE && cfgSdrPhone) cfgSdrPhone.value = c.SDR_NOTIFICATION_PHONE;
       if (c.CRM_WEBHOOK_URL && cfgCrmWebhook) cfgCrmWebhook.value = c.CRM_WEBHOOK_URL;
@@ -1359,6 +1377,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const payload = {
+      AI_AGENT_NAME: cfgAiAgentName ? cfgAiAgentName.value.trim() : '',
+      COMPANY_NAME: cfgCompanyName ? cfgCompanyName.value.trim() : '',
+      COMPANY_CONTEXT: cfgCompanyContext ? cfgCompanyContext.value.trim() : '',
+      AI_QUALIFICATION_RULES: cfgAiQualificationRules ? cfgAiQualificationRules.value.trim() : '',
       OPENAI_API_KEY: cfgOpenAiKey ? cfgOpenAiKey.value.trim() : '',
       SDR_NOTIFICATION_PHONE: cfgSdrPhone ? cfgSdrPhone.value.trim() : '',
       CRM_WEBHOOK_URL: cfgCrmWebhook ? cfgCrmWebhook.value.trim() : '',
@@ -1410,7 +1432,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Restaurar templates de mensagens e instruções da IA para os padrões de fábrica
   safeListen(btnResetTemplates, 'click', async () => {
-    if (!confirm('Deseja restaurar todos os templates e instruções da Amanda IA para o padrão original da Legado?')) {
+    if (!confirm('Deseja restaurar os textos e instruções padrão da IA para sua conta?')) {
       return;
     }
     if (btnResetTemplates) btnResetTemplates.disabled = true;
@@ -1419,6 +1441,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = await res.json();
       if (data.success && data.templates) {
         const t = data.templates;
+        if (cfgAiAgentName && t.AI_AGENT_NAME) cfgAiAgentName.value = t.AI_AGENT_NAME;
+        if (cfgCompanyName && t.COMPANY_NAME) cfgCompanyName.value = t.COMPANY_NAME;
+        if (cfgCompanyContext && t.COMPANY_CONTEXT) cfgCompanyContext.value = t.COMPANY_CONTEXT;
+        if (cfgAiQualificationRules && t.AI_QUALIFICATION_RULES) cfgAiQualificationRules.value = t.AI_QUALIFICATION_RULES;
         if (cfgWaPitchTemplate) cfgWaPitchTemplate.value = t.WHATSAPP_COLD_PITCH_TEMPLATE || t.whatsapp_cold_pitch_template || '';
         if (cfgInstaColdTemplate) cfgInstaColdTemplate.value = t.INSTAGRAM_COLD_PITCH_TEMPLATE || t.instagram_cold_pitch_template || '';
         if (cfgAmandaInbound) cfgAmandaInbound.value = t.AMANDA_INBOUND_INSTRUCTIONS || t.amanda_inbound_instructions || '';
@@ -1624,6 +1650,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const roleBadge = u.role === 'admin'
           ? '<span class="badge-official" style="font-size: 10px;">ADMIN</span>'
           : '<span class="records-pill font-mono">USER</span>';
+        const editBtn = `<button type="button" class="btn btn-secondary btn-xs btn-edit-user" data-user-id="${u.id}" data-user-email="${escapeHtml(u.email)}" data-max-chips="${u.max_chips}" data-role="${u.role}">Editar</button>`;
         const toggleBtn = isSelf
           ? '<span style="font-size: 11px; color: var(--text-muted);">Você (Admin)</span>'
           : `<button type="button" class="btn ${isActive ? 'btn-secondary' : 'btn-emerald'} btn-xs btn-toggle-user-active" data-user-id="${u.id}" data-next-active="${isActive ? '0' : '1'}" style="${isActive ? 'color: var(--red); border-color: var(--red-border);' : ''}">
@@ -1639,12 +1666,34 @@ document.addEventListener('DOMContentLoaded', () => {
             <td>${statusPill}</td>
             <td style="text-align: right;">
               <div style="display: inline-flex; align-items: center; gap: 6px;">
+                ${editBtn}
                 ${toggleBtn}
               </div>
             </td>
           </tr>
         `;
       }).join('');
+
+      usersTableBody.querySelectorAll('.btn-edit-user').forEach(btn => {
+        btn.addEventListener('click', () => {
+          if (!editUserBox) return;
+          if (editUserId) editUserId.value = btn.dataset.userId || '';
+          if (editUserEmailLabel) editUserEmailLabel.textContent = btn.dataset.userEmail || '';
+          if (editUserPassword) editUserPassword.value = '';
+          if (editUserMaxChips) editUserMaxChips.value = btn.dataset.maxChips || '1';
+          if (editUserRole) {
+            const isTargetSelf = Number(btn.dataset.userId) === Number(currentUser.id);
+            editUserRole.value = btn.dataset.role || 'user';
+            editUserRole.disabled = isTargetSelf;
+          }
+          if (editUserFeedback) {
+            editUserFeedback.textContent = '';
+            editUserFeedback.className = 'feedback-text';
+          }
+          editUserBox.classList.remove('hidden');
+          editUserBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      });
 
       usersTableBody.querySelectorAll('.btn-toggle-user-active').forEach(btn => {
         btn.addEventListener('click', async () => {
@@ -1717,6 +1766,70 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     } finally {
       if (btnCreateUser) btnCreateUser.disabled = false;
+    }
+  });
+
+  safeListen(btnCancelEditUser, 'click', () => {
+    if (editUserBox) editUserBox.classList.add('hidden');
+    if (editUserPassword) editUserPassword.value = '';
+    if (editUserFeedback) editUserFeedback.textContent = '';
+  });
+
+  safeListen(formEditUser, 'submit', async (e) => {
+    e.preventDefault();
+    if (!currentUser || currentUser.role !== 'admin') return;
+    const targetId = editUserId ? Number(editUserId.value) : 0;
+    if (!targetId) return;
+
+    if (btnSaveEditUser) btnSaveEditUser.disabled = true;
+    if (editUserFeedback) {
+      editUserFeedback.textContent = 'Salvando alterações...';
+      editUserFeedback.className = 'feedback-text';
+    }
+
+    try {
+      const payload = {
+        max_chips: editUserMaxChips ? Math.max(1, parseInt(editUserMaxChips.value, 10) || 1) : 1
+      };
+      if (editUserRole && !editUserRole.disabled) {
+        payload.role = editUserRole.value;
+      }
+      const nextPass = editUserPassword ? editUserPassword.value : '';
+      if (nextPass && nextPass.trim() !== '') {
+        payload.password = nextPass;
+      }
+
+      const res = await fetch(`/api/admin/users/${targetId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data.success) {
+        if (editUserFeedback) {
+          editUserFeedback.textContent = data.error || 'Erro ao atualizar cliente.';
+          editUserFeedback.className = 'feedback-text error';
+        }
+      } else {
+        if (editUserFeedback) {
+          editUserFeedback.textContent = `Cliente atualizado com sucesso (max_chips=${data.user.max_chips})!`;
+          editUserFeedback.className = 'feedback-text success';
+        }
+        if (editUserPassword) editUserPassword.value = '';
+        await loadAdminUsers();
+        if (Number(targetId) === Number(currentUser.id)) {
+          currentUser.max_chips = data.user.max_chips;
+          fetchWhatsAppStatus();
+        }
+      }
+    } catch (err) {
+      if (editUserFeedback) {
+        editUserFeedback.textContent = 'Erro de conexão: ' + err.message;
+        editUserFeedback.className = 'feedback-text error';
+      }
+    } finally {
+      if (btnSaveEditUser) btnSaveEditUser.disabled = false;
     }
   });
   safeListen(btnOpenWaModalFromSettings, 'click', () => {

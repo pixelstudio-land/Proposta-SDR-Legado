@@ -757,6 +757,7 @@ export async function sendNativeTextMessageForUser(userId, phone, text, sessionI
 
 export async function sendSdrAlert(leadData) {
   const userId = leadData.user_id || db.getAdminUserId();
+  const owner = db.getUserById(userId);
   const configuredPhone = db.getSetting('sdr_notification_phone', null, userId) || '';
   const sdrPhone = String(configuredPhone).replace(/\D/g, '');
   if (!sdrPhone) {
@@ -766,13 +767,16 @@ export async function sendSdrAlert(leadData) {
     };
   }
 
+  const companyBrand = db.getSetting('company_name', null, userId)
+    || (owner?.role === 'admin' ? 'LEGADO SDR' : 'SDR IA');
+
   const leadPhone = leadData.phone ? `+${leadData.phone}` : 'Não informado no chat';
   const directLink = leadData.source === 'inbound_official' && String(leadData.identifier).startsWith('@')
     ? `https://instagram.com/${String(leadData.identifier).replace('@', '')}`
     : (leadData.phone ? `https://wa.me/${String(leadData.phone).replace(/\D/g, '')}` : 'N/A');
 
   const alertMessage =
-`*NOVO LEAD QUALIFICADO — LEGADO SDR*
+`*NOVO LEAD QUALIFICADO — ${companyBrand.toUpperCase()}*
 
 *Nome:* ${leadData.name || 'Em aberto'}
 *Empresa:* ${leadData.company_name || 'Em aberto'}

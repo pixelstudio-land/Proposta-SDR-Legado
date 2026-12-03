@@ -476,27 +476,36 @@ app.post('/api/admin/users', (req, res) => {
 app.patch('/api/admin/users/:id', async (req, res) => {
   try {
     const targetId = Number(req.params.id);
-    const { active, max_chips } = req.body || {};
+    const { active, max_chips, password, role } = req.body || {};
 
-    if (targetId === req.user.id && active === false) {
+    if (targetId === req.user.id && (active === false || active === 0 || active === '0')) {
       return res.status(400).json({ success: false, error: 'Você não pode desativar sua própria conta de administrador.' });
     }
+    if (targetId === req.user.id && role && role !== 'admin') {
+      return res.status(400).json({ success: false, error: 'Você não pode remover sua própria permissão de administrador.' });
+    }
 
-    const updated = db.updateUserAccess(targetId, { active, max_chips });
+    const updated = db.updateUserAccess(targetId, { active, max_chips, password, role });
     if (!updated) {
       return res.status(404).json({ success: false, error: 'Usuário não encontrado.' });
     }
 
     // Se o cliente foi desativado, encerra dispatcher e desconecta sessões dele imediatamente
-    if (active === false || active === 0) {
+    if (active === false || active === 0 || active === '0') {
       stopDispatcherForUser(targetId);
-      const sessions = db.getWaSessionsByUser(targetId);
-      for (const s of sessions) {
+      const userSessions = db.getWaSessionsByUser(targetId);
+      for (const s of userSessions) {
         await disconnectNativeWhatsAppForSession(targetId, s.id).catch(() => {});
       }
     }
 
-    appendLog('system', `Admin atualizou usuário #${targetId} (${updated.email}): active=${updated.active}, max_chips=${updated.max_chips}.`, 'info', req.user.id);
+    const passwordChanged = Boolean(password && String(password).trim() !== '');
+    appendLog(
+      'system',
+      `Admin atualizou usuário #${targetId} (${updated.email}): active=${updated.active}, max_chips=${updated.max_chips}, role=${updated.role}${passwordChanged ? ', senha redefinida' : ''}.`,
+      'info',
+      req.user.id
+    );
     return res.status(200).json({ success: true, user: updated });
   } catch (err) {
     return res.status(400).json({ success: false, error: err.message });
@@ -1074,17 +1083,29 @@ app.get('/api/dashboard/config', (req, res) => {
     const uid = req.user.id;
     const isAdmin = req.user.role === 'admin';
     const dispatcher = getDispatcherForUser(uid);
+    const defaultsSource = isAdmin ? {
+      aiAgentName: 'Amanda',
+      companyName: 'Legado Performance',
+      companyContext: 'assessoria de crescimento comercial e IA para empresas',
+      aiQualificationRules: 'Empresas ativas com faturamento mínimo compatível com assessoria comercial (a partir da meta configurada).',
+      ...settings.defaults
+    } : settings.tenantDefaults;
 
     const rawOpenAiKey = db.getSetting('openai_api_key', null, uid) || (isAdmin ? process.env.OPENAI_API_KEY || '' : '');
     const maskedOpenAiKey = rawOpenAiKey && rawOpenAiKey.length > 8
       ? (rawOpenAiKey.slice(0, 7) + '...' + rawOpenAiKey.slice(-4))
       : rawOpenAiKey;
 
-    const currentColdPitch = db.getSetting('whatsapp_cold_pitch_template', null, uid) || db.getSetting('whatsapp_pitch_template', null, uid) || settings.defaults.whatsappColdPitchTemplate;
-    const currentInstaPitch = db.getSetting('instagram_cold_pitch_template', null, uid) || settings.defaults.instagramColdPitchTemplate;
-    const currentAmandaInbound = db.getSetting('amanda_inbound_instructions', null, uid) || settings.defaults.amandaInboundInstructions;
-    const currentAmandaOutbound = db.getSetting('amanda_outbound_instructions', null, uid) || settings.defaults.amandaOutboundInstructions;
-    const currentIcpMinRevenue = Number(db.getSetting('icp_min_revenue', null, uid)) || settings.defaults.icpMinRevenue || 30000;
+    const currentAiAgentName = db.getSetting('ai_agent_name', null, uid) || defaultsSource.aiAgentName;
+    const currentCompanyName = db.getSetting('company_name', null, uid) || defaultsSource.companyName;
+    const currentCompanyContext = db.getSetting('company_context', null, uid) || defaultsSource.companyContext;
+    const currentAiQualificationRules = db.getSetting('ai_qualification_rules', null, uid) || defaultsSource.aiQualificationRules;
+
+    const currentColdPitch = db.getSetting('whatsapp_cold_pitch_template', null, uid) || db.getSetting('whatsapp_pitch_template', null, uid) || defaultsSource.whatsappColdPitchTemplate;
+    const currentInstaPitch = db.getSetting('instagram_cold_pitch_template', null, uid) || defaultsSource.instagramColdPitchTemplate;
+    const currentAmandaInbound = db.getSetting('amanda_inbound_instructions', null, uid) || defaultsSource.amandaInboundInstructions;
+    const currentAmandaOutbound = db.getSetting('amanda_outbound_instructions', null, uid) || defaultsSource.amandaOutboundInstructions;
+    const currentIcpMinRevenue = Number(db.getSetting('icp_min_revenue', null, uid)) || defaultsSource.icpMinRevenue || 30000;
     const currentDestinationToken = db.getSetting('crm_destination_token', null, uid) || (isAdmin ? settings.defaults.crmDestinationToken : '');
 
     const currentMinDelay = Number(db.getSetting('whatsapp_min_delay', null, uid)) || dispatcher.minDelaySeconds || 60;
@@ -1095,7 +1116,9 @@ app.get('/api/dashboard/config', (req, res) => {
 
     const officialUser = db.getSetting('official_instagram_user', null, uid) || '';
     const officialAiActive = db.getSetting('official_ai_enabled', '1', uid) !== '0' ? '1' : '0';
-    const officialIcpCriteria = db.getSetting('official_icp_criteria', null, uid) || `Faturamento mensal mínimo a partir de R$ ${currentIcpMinRevenue.toLocaleString('pt-BR')}/mês.`;
+    const officialIcpCriteria = db.getSetting('official_icp_criteria', null, uid) || (isAdmin
+      ? `Faturamento mensal mínimo a partir de R$ ${currentIcpMinRevenue.toLocaleString('pt-BR')}/mês.`
+      : currentAiQualificationRules);
 
     let inboundToken = db.getSetting('inbound_webhook_token', null, uid);
     if (!inboundToken) {
@@ -1106,6 +1129,11 @@ app.get('/api/dashboard/config', (req, res) => {
     return res.status(200).json({
       success: true,
       config: {
+        IS_ADMIN: isAdmin,
+        AI_AGENT_NAME: currentAiAgentName,
+        COMPANY_NAME: currentCompanyName,
+        COMPANY_CONTEXT: currentCompanyContext,
+        AI_QUALIFICATION_RULES: currentAiQualificationRules,
         OPENAI_API_KEY: maskedOpenAiKey,
         SDR_NOTIFICATION_PHONE: sdrPhone,
         CRM_WEBHOOK_URL: crmUrl,
@@ -1138,6 +1166,10 @@ app.post('/api/dashboard/config', (req, res) => {
   try {
     const uid = req.user.id;
     const {
+      AI_AGENT_NAME,
+      COMPANY_NAME,
+      COMPANY_CONTEXT,
+      AI_QUALIFICATION_RULES,
       OPENAI_API_KEY,
       SDR_NOTIFICATION_PHONE,
       CRM_WEBHOOK_URL,
@@ -1156,6 +1188,18 @@ app.post('/api/dashboard/config', (req, res) => {
       OFFICIAL_ICP_CRITERIA
     } = req.body || {};
 
+    if (AI_AGENT_NAME !== undefined && String(AI_AGENT_NAME).trim() !== '') {
+      db.setSetting('ai_agent_name', String(AI_AGENT_NAME).trim(), uid);
+    }
+    if (COMPANY_NAME !== undefined && String(COMPANY_NAME).trim() !== '') {
+      db.setSetting('company_name', String(COMPANY_NAME).trim(), uid);
+    }
+    if (COMPANY_CONTEXT !== undefined && String(COMPANY_CONTEXT).trim() !== '') {
+      db.setSetting('company_context', String(COMPANY_CONTEXT).trim(), uid);
+    }
+    if (AI_QUALIFICATION_RULES !== undefined) {
+      db.setSetting('ai_qualification_rules', String(AI_QUALIFICATION_RULES).trim(), uid);
+    }
     if (OPENAI_API_KEY && !String(OPENAI_API_KEY).includes('...')) {
       db.setSetting('openai_api_key', OPENAI_API_KEY.trim(), uid);
     }
@@ -1228,19 +1272,36 @@ app.post('/api/dashboard/config', (req, res) => {
 app.post('/api/dashboard/config/reset-templates', (req, res) => {
   try {
     const uid = req.user.id;
+    const isAdmin = req.user.role === 'admin';
+    const defaultsSource = isAdmin ? {
+      aiAgentName: 'Amanda',
+      companyName: 'Legado Performance',
+      companyContext: 'assessoria de crescimento comercial e IA para empresas',
+      aiQualificationRules: 'Empresas ativas com faturamento mínimo compatível com assessoria comercial (a partir da meta configurada).',
+      ...settings.defaults
+    } : settings.tenantDefaults;
+
     const templates = {
-      WHATSAPP_COLD_PITCH_TEMPLATE: settings.defaults.whatsappColdPitchTemplate,
-      INSTAGRAM_COLD_PITCH_TEMPLATE: settings.defaults.instagramColdPitchTemplate,
-      AMANDA_INBOUND_INSTRUCTIONS: settings.defaults.amandaInboundInstructions,
-      AMANDA_OUTBOUND_INSTRUCTIONS: settings.defaults.amandaOutboundInstructions,
-      ICP_MIN_REVENUE: settings.defaults.icpMinRevenue || 30000,
-      whatsapp_cold_pitch_template: settings.defaults.whatsappColdPitchTemplate,
-      instagram_cold_pitch_template: settings.defaults.instagramColdPitchTemplate,
-      amanda_inbound_instructions: settings.defaults.amandaInboundInstructions,
-      amanda_outbound_instructions: settings.defaults.amandaOutboundInstructions,
-      icp_min_revenue: settings.defaults.icpMinRevenue || 30000
+      AI_AGENT_NAME: defaultsSource.aiAgentName,
+      COMPANY_NAME: defaultsSource.companyName,
+      COMPANY_CONTEXT: defaultsSource.companyContext,
+      AI_QUALIFICATION_RULES: defaultsSource.aiQualificationRules,
+      WHATSAPP_COLD_PITCH_TEMPLATE: defaultsSource.whatsappColdPitchTemplate,
+      INSTAGRAM_COLD_PITCH_TEMPLATE: defaultsSource.instagramColdPitchTemplate,
+      AMANDA_INBOUND_INSTRUCTIONS: defaultsSource.amandaInboundInstructions,
+      AMANDA_OUTBOUND_INSTRUCTIONS: defaultsSource.amandaOutboundInstructions,
+      ICP_MIN_REVENUE: defaultsSource.icpMinRevenue || 30000,
+      whatsapp_cold_pitch_template: defaultsSource.whatsappColdPitchTemplate,
+      instagram_cold_pitch_template: defaultsSource.instagramColdPitchTemplate,
+      amanda_inbound_instructions: defaultsSource.amandaInboundInstructions,
+      amanda_outbound_instructions: defaultsSource.amandaOutboundInstructions,
+      icp_min_revenue: defaultsSource.icpMinRevenue || 30000
     };
 
+    db.setSetting('ai_agent_name', templates.AI_AGENT_NAME, uid);
+    db.setSetting('company_name', templates.COMPANY_NAME, uid);
+    db.setSetting('company_context', templates.COMPANY_CONTEXT, uid);
+    db.setSetting('ai_qualification_rules', templates.AI_QUALIFICATION_RULES, uid);
     db.setSetting('whatsapp_cold_pitch_template', templates.WHATSAPP_COLD_PITCH_TEMPLATE, uid);
     db.setSetting('instagram_cold_pitch_template', templates.INSTAGRAM_COLD_PITCH_TEMPLATE, uid);
     db.setSetting('amanda_inbound_instructions', templates.AMANDA_INBOUND_INSTRUCTIONS, uid);

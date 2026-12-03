@@ -603,7 +603,7 @@ class AppDatabase {
     return this.getUserById(newUserId);
   }
 
-  updateUserAccess(userId, { active, max_chips } = {}) {
+  updateUserAccess(userId, { active, max_chips, password, role } = {}) {
     const existing = this.getUserById(userId);
     if (!existing) return null;
 
@@ -611,8 +611,19 @@ class AppDatabase {
       this.db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, Number(userId));
     }
     if (max_chips !== undefined) {
-      const safeChips = Math.max(1, parseInt(max_chips, 10) || 1);
+      const safeChips = Math.max(1, Math.min(999, parseInt(max_chips, 10) || 1));
       this.db.prepare('UPDATE users SET max_chips = ? WHERE id = ?').run(safeChips, Number(userId));
+    }
+    if (password !== undefined && String(password).trim() !== '') {
+      const rawPass = String(password);
+      if (rawPass.length < 6) {
+        throw new Error('A nova senha deve ter pelo menos 6 caracteres.');
+      }
+      const newHash = hashPassword(rawPass);
+      this.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, Number(userId));
+    }
+    if (role !== undefined && ['admin', 'user'].includes(role)) {
+      this.db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, Number(userId));
     }
     return this.getUserById(userId);
   }

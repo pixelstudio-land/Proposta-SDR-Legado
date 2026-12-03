@@ -60,6 +60,25 @@ Você teria 2 minutos para ver uma demonstração de como ficaria para a {empres
     amandaOutboundInstructions: `Nós abordamos essa empresa de forma ativa no WhatsApp / Google Maps. PROIBIDO perguntar sobre faturamento logo no início (seria invasivo). Aja como uma consultora de negócios, gere valor, compreenda a dor no atendimento ou conversão de orçamentos e qualifique o lead pelo interesse na reunião estratégica de demonstração. Pergunte a faixa de faturamento apenas sutilmente no fechamento, ou aprove diretamente empresas já consolidadas e ativas.`
   },
 
+  // Padrões neutros (White-Label) para novos clientes não-admin
+  tenantDefaults: {
+    aiAgentName: 'Consultora Comercial',
+    companyName: 'nossa empresa',
+    companyContext: 'atendimento comercial consultivo e agendamento de reuniões/diagnósticos para novos clientes',
+    aiQualificationRules: 'Qualifique leads que tenham interesse genuíno no serviço/produto oferecido, perfil compatível com o cliente ideal e disponibilidade para conversar com um especialista ou agendar atendimento.',
+    icpMinRevenue: 30000,
+    whatsappColdPitchTemplate: `{saudacao}, tudo bem? Vi a {empresa} aqui no Google ({nota} ★ com {avaliacoes} avaliações) em {cidade} e gostei muito do posicionamento de vocês.
+
+Atuamos atendendo empresas de {nicho} e gostaria de saber como vocês estão organizando novos atendimentos e orçamentos hoje.
+
+Você teria 2 minutinhos para conversarmos?`,
+    instagramColdPitchTemplate: `Olá {nome}! Tudo bem? Vi o perfil da {empresa} no segmento de {nicho} e achei o trabalho de vocês excelente.
+
+Queria entender como vocês conduzem o atendimento de novos interessados por aqui hoje. Faz sentido trocarmos uma ideia rápida?`,
+    amandaInboundInstructions: `O lead entrou em contato diretamente conosco (inbound). Acolha com simpatia, entenda a necessidade principal, valide os critérios de qualificação definidos pela empresa e encaminhe para o especialista/vendedor quando estiver pronto.`,
+    amandaOutboundInstructions: `Nós abordamos esse contato ativamente (outbound). Não faça perguntas invasivas logo no início. Gere curiosidade e valor sobre a dor do cliente, entenda o cenário atual e conduza para o agendamento de uma conversa rápida com nosso especialista.`
+  },
+
   // Banco de Dados SQLite (WAL)
   database: {
     path: process.env.DATABASE_PATH || path.join(rootDir, 'data', 'database.sqlite'),
