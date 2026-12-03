@@ -6,8 +6,7 @@ import { settings } from '../../../config/settings.js';
  */
 export function getColdCopywriterPrompt(targetData = {}, userId = null) {
   const uid = userId || db.getAdminUserId();
-  const owner = db.getUserById(uid);
-  const isAdmin = owner?.role === 'admin';
+  const isAdmin = Number(uid) === db.getAdminUserId();
 
   const agentName = db.getSetting('ai_agent_name', null, uid) || (isAdmin ? 'Amanda' : settings.tenantDefaults.aiAgentName);
   const companyName = db.getSetting('company_name', null, uid) || (isAdmin ? 'Legado Performance' : settings.tenantDefaults.companyName);

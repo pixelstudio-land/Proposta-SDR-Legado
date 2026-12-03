@@ -768,7 +768,7 @@ export async function sendSdrAlert(leadData) {
   }
 
   const companyBrand = db.getSetting('company_name', null, userId)
-    || (owner?.role === 'admin' ? 'LEGADO SDR' : 'SDR IA');
+    || (Number(userId) === db.getAdminUserId() ? 'LEGADO SDR' : 'SDR IA');
 
   const leadPhone = leadData.phone ? `+${leadData.phone}` : 'Não informado no chat';
   const directLink = leadData.source === 'inbound_official' && String(leadData.identifier).startsWith('@')

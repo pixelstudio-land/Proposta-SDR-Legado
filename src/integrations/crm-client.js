@@ -64,7 +64,12 @@ export function buildLeadDossier(leadData) {
     aiSummary = `Lead qualificado no Google Maps com WhatsApp ativo pronto para atendimento.`;
   }
 
-  return `*DOSSIE COMERCIAL SDR IA — LEGADO PERFORMANCE*
+  const userId = leadData.user_id || db.getAdminUserId();
+  const isRootAgency = Number(userId) === db.getAdminUserId();
+  const companyBrand = db.getSetting('company_name', null, userId)
+    || (isRootAgency ? 'LEGADO PERFORMANCE' : 'SDR IA');
+
+  return `*DOSSIE COMERCIAL SDR IA — ${companyBrand.toUpperCase()}*
 -------------------------------------
 *Empresa:* ${company}
 *Nicho:* ${niche}
@@ -135,9 +140,9 @@ class CrmIntegrationClient {
         timeout: 9000
       });
 
-      // Pós-processamento no Supabase apenas quando o destino é o CRM central Legado
+      // Pós-processamento no Supabase apenas quando o destino é o CRM central Legado, restrito estritamente ao user_id dono do token
       if (targetUrl.includes('central.legadomidia.com')) {
-        await this.enrichLeadAndChatInSupabase(leadData, dossierText);
+        await this.enrichLeadAndChatInSupabase(leadData, dossierText, targetUrl);
       }
 
       return {
@@ -159,11 +164,29 @@ class CrmIntegrationClient {
     }
   }
 
-  async enrichLeadAndChatInSupabase(leadData, dossierText) {
+  async enrichLeadAndChatInSupabase(leadData, dossierText, targetUrl = '') {
     try {
       const supabaseUrl = process.env.SUPABASE_URL || 'https://xndcrwpnwfmwxmulziwo.supabase.co';
       const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
       if (!supabaseUrl || !serviceKey || !leadData.phone) return;
+
+      const tokenMatch = String(targetUrl || '').match(/\/api\/capture\/([a-zA-Z0-9-]+)/);
+      const captureToken = tokenMatch ? tokenMatch[1] : null;
+      if (!captureToken) return;
+
+      const headers = {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json'
+      };
+
+      // Resolve qual user_id do CRM é dono deste webhook para nunca alterar lead de outro cliente
+      const webhookRes = await axios.get(
+        `${supabaseUrl}/rest/v1/capture_webhooks?token=eq.${encodeURIComponent(captureToken)}&select=user_id&limit=1`,
+        { headers, timeout: 6000 }
+      );
+      const crmOwnerUserId = webhookRes.data?.[0]?.user_id;
+      if (!crmOwnerUserId) return;
 
       let cleanPhone = String(leadData.phone).replace(/\D/g, '');
       if (cleanPhone.startsWith('55') && cleanPhone.length >= 12) {
@@ -177,14 +200,8 @@ class CrmIntegrationClient {
         realOrigin = 'WhatsApp';
       }
 
-      const headers = {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-        'Content-Type': 'application/json'
-      };
-
       const searchRes = await axios.get(
-        `${supabaseUrl}/rest/v1/leads?whatsapp=eq.${cleanPhone}&order=created_at.desc&limit=1`,
+        `${supabaseUrl}/rest/v1/leads?whatsapp=eq.${cleanPhone}&user_id=eq.${encodeURIComponent(crmOwnerUserId)}&order=created_at.desc&limit=1`,
         { headers, timeout: 6000 }
       );
 

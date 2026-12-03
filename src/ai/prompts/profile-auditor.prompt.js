@@ -6,8 +6,7 @@ import { settings } from '../../../config/settings.js';
  */
 export function getProfileAuditorPrompt(username, bioText, userId = null) {
   const uid = userId || db.getAdminUserId();
-  const owner = db.getUserById(uid);
-  const isAdmin = owner?.role === 'admin';
+  const isAdmin = Number(uid) === db.getAdminUserId();
 
   const companyName = db.getSetting('company_name', null, uid) || (isAdmin ? 'Legado Performance' : settings.tenantDefaults.companyName);
   const companyContext = db.getSetting('company_context', null, uid) || (isAdmin ? 'assessoria de crescimento comercial e IA para empresas' : settings.tenantDefaults.companyContext);

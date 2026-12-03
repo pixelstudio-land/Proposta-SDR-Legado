@@ -12,8 +12,7 @@ export function getSdrInboundSystemPrompt(leadContext = {}) {
     leadContext.source === 'outbound_instagram';
 
   const userId = leadContext.user_id || db.getAdminUserId();
-  const owner = db.getUserById(userId);
-  const isAdmin = owner?.role === 'admin';
+  const isAdmin = Number(userId) === db.getAdminUserId();
   const tenantDefaults = isAdmin ? {
     aiAgentName: 'Amanda',
     companyName: 'Legado Performance',

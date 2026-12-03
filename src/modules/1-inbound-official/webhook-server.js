@@ -318,7 +318,7 @@ function resolveInboundTenant(req) {
       return { authorized: true, userId: user.id };
     }
     const globalSecret = settings.server.webhookSecret;
-    if (user.role === 'admin' && (!globalSecret || globalSecret === 'default_secret' || providedSecret === globalSecret)) {
+    if (user.id === db.getAdminUserId() && (!globalSecret || globalSecret === 'default_secret' || providedSecret === globalSecret)) {
       return { authorized: true, userId: user.id };
     }
     return { authorized: false, error: 'Token de webhook inválido para este usuário.' };
@@ -478,17 +478,28 @@ app.patch('/api/admin/users/:id', async (req, res) => {
     const targetId = Number(req.params.id);
     const { active, max_chips, password, role } = req.body || {};
 
-    if (targetId === req.user.id && (active === false || active === 0 || active === '0')) {
-      return res.status(400).json({ success: false, error: 'Você não pode desativar sua própria conta de administrador.' });
+    const existingTarget = db.getUserById(targetId);
+    if (!existingTarget) {
+      return res.status(404).json({ success: false, error: 'Usuário não encontrado.' });
     }
-    if (targetId === req.user.id && role && role !== 'admin') {
-      return res.status(400).json({ success: false, error: 'Você não pode remover sua própria permissão de administrador.' });
+
+    // Regra de segurança: nenhum Admin pode ser desativado, excluído ou rebaixado via painel/API
+    if (existingTarget.role === 'admin') {
+      if (active !== undefined && !(active === true || active === 1 || active === '1')) {
+        return res.status(403).json({
+          success: false,
+          error: 'Contas Administradoras são protegidas e não podem ser desativadas ou excluídas pelo painel (somente direto no banco de dados).'
+        });
+      }
+      if (role !== undefined && role !== 'admin') {
+        return res.status(403).json({
+          success: false,
+          error: 'Não é permitido remover a permissão Admin de uma conta Administradora pelo painel.'
+        });
+      }
     }
 
     const updated = db.updateUserAccess(targetId, { active, max_chips, password, role });
-    if (!updated) {
-      return res.status(404).json({ success: false, error: 'Usuário não encontrado.' });
-    }
 
     // Se o cliente foi desativado, encerra dispatcher e desconecta sessões dele imediatamente
     if (active === false || active === 0 || active === '0') {
@@ -968,11 +979,10 @@ app.post('/api/dashboard/accounts/:id/login', async (req, res) => {
  * Lista os funis internos da Legado somente para Admin; outros clientes configuram seu próprio Webhook
  */
 app.get('/api/dashboard/crm-destinations', async (req, res) => {
-  if (req.user.role !== 'admin') {
-    return res.status(200).json({ success: true, destinations: [] });
-  }
+  const isRootAgency = Number(req.user.id) === db.getAdminUserId();
+  const userEmail = String(req.user.email || '').toLowerCase().trim();
 
-  const defaultDestinations = [
+  const rootDefaultDestinations = [
     {
       token: '72504a54-a2c1-4098-ac5d-038dfba26139',
       name: 'Legado Performance (Principal)',
@@ -1011,11 +1021,14 @@ app.get('/api/dashboard/crm-destinations', async (req, res) => {
     }
   ];
 
+  // Somente a conta matriz (ou usuários cujo próprio e-mail corresponda a uma conta no CRM) enxergam os respectivos Kanbans
+  const allowedCrmEmail = isRootAgency ? 'atendimento@legadomidia.com' : userEmail;
+
   try {
     const supabaseUrl = process.env.SUPABASE_URL || 'https://xndcrwpnwfmwxmulziwo.supabase.co';
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
     if (!supabaseUrl || !serviceKey) {
-      return res.status(200).json({ success: true, destinations: defaultDestinations });
+      return res.status(200).json({ success: true, destinations: isRootAgency ? rootDefaultDestinations : [] });
     }
 
     const [usersRes, webhooksRes] = await Promise.all([
@@ -1036,24 +1049,25 @@ app.get('/api/dashboard/crm-destinations', async (req, res) => {
     const dynamicDestinations = [];
     for (const w of webhooks) {
       if (!w.token) continue;
-      const email = userMap[w.user_id] || '';
-      if (email !== 'atendimento@legadomidia.com') continue;
+      const crmEmail = userMap[w.user_id] || '';
+      if (!crmEmail || crmEmail !== allowedCrmEmail) continue;
 
-      let name = 'Legado Performance';
-      if (w.token === '72504a54-a2c1-4098-ac5d-038dfba26139') name = 'Legado Performance (Principal)';
-      else if (w.token === '7715dfeb-16ae-4e17-982d-62a9a6848dd3') name = 'Funil LEGADO 50K';
-      else if (w.token === 'a366107c-8851-4389-acdd-7c65cfe24c4b') name = 'Funil LEGADO 20K A 50K';
-      else if (w.token === '56fc43d8-961b-44b1-9153-1979ae9fb1ba') name = 'Funil LEGADO 10K A 20K';
-      else if (w.name) name = `Funil ${w.name}`;
+      let name = w.name ? `Funil ${w.name}` : 'CRM Principal';
+      if (isRootAgency) {
+        if (w.token === '72504a54-a2c1-4098-ac5d-038dfba26139') name = 'Legado Performance (Principal)';
+        else if (w.token === '7715dfeb-16ae-4e17-982d-62a9a6848dd3') name = 'Funil LEGADO 50K';
+        else if (w.token === 'a366107c-8851-4389-acdd-7c65cfe24c4b') name = 'Funil LEGADO 20K A 50K';
+        else if (w.token === '56fc43d8-961b-44b1-9153-1979ae9fb1ba') name = 'Funil LEGADO 10K A 20K';
+      }
 
       dynamicDestinations.push({
         token: w.token,
         name,
         title: name,
-        profile_name: 'Legado Performance - Leads',
-        email: 'atendimento@legadomidia.com',
+        profile_name: name,
+        email: crmEmail,
         webhook_name: w.name,
-        label: `${name} — atendimento@legadomidia.com`
+        label: `${name} — ${crmEmail}`
       });
     }
 
@@ -1068,9 +1082,9 @@ app.get('/api/dashboard/crm-destinations', async (req, res) => {
       return res.status(200).json({ success: true, destinations: dynamicDestinations });
     }
 
-    return res.status(200).json({ success: true, destinations: defaultDestinations });
+    return res.status(200).json({ success: true, destinations: isRootAgency ? rootDefaultDestinations : [] });
   } catch {
-    return res.status(200).json({ success: true, destinations: defaultDestinations });
+    return res.status(200).json({ success: true, destinations: isRootAgency ? rootDefaultDestinations : [] });
   }
 });
 
@@ -1082,8 +1096,9 @@ app.get('/api/dashboard/config', (req, res) => {
   try {
     const uid = req.user.id;
     const isAdmin = req.user.role === 'admin';
+    const isRootAgency = Number(uid) === db.getAdminUserId();
     const dispatcher = getDispatcherForUser(uid);
-    const defaultsSource = isAdmin ? {
+    const defaultsSource = isRootAgency ? {
       aiAgentName: 'Amanda',
       companyName: 'Legado Performance',
       companyContext: 'assessoria de crescimento comercial e IA para empresas',
@@ -1091,7 +1106,7 @@ app.get('/api/dashboard/config', (req, res) => {
       ...settings.defaults
     } : settings.tenantDefaults;
 
-    const rawOpenAiKey = db.getSetting('openai_api_key', null, uid) || (isAdmin ? process.env.OPENAI_API_KEY || '' : '');
+    const rawOpenAiKey = db.getSetting('openai_api_key', null, uid) || (isRootAgency ? process.env.OPENAI_API_KEY || '' : '');
     const maskedOpenAiKey = rawOpenAiKey && rawOpenAiKey.length > 8
       ? (rawOpenAiKey.slice(0, 7) + '...' + rawOpenAiKey.slice(-4))
       : rawOpenAiKey;
@@ -1106,17 +1121,17 @@ app.get('/api/dashboard/config', (req, res) => {
     const currentAmandaInbound = db.getSetting('amanda_inbound_instructions', null, uid) || defaultsSource.amandaInboundInstructions;
     const currentAmandaOutbound = db.getSetting('amanda_outbound_instructions', null, uid) || defaultsSource.amandaOutboundInstructions;
     const currentIcpMinRevenue = Number(db.getSetting('icp_min_revenue', null, uid)) || defaultsSource.icpMinRevenue || 30000;
-    const currentDestinationToken = db.getSetting('crm_destination_token', null, uid) || (isAdmin ? settings.defaults.crmDestinationToken : '');
+    const currentDestinationToken = db.getSetting('crm_destination_token', null, uid) || (isRootAgency ? settings.defaults.crmDestinationToken : '');
 
     const currentMinDelay = Number(db.getSetting('whatsapp_min_delay', null, uid)) || dispatcher.minDelaySeconds || 60;
     const currentMaxDelay = Number(db.getSetting('whatsapp_max_delay', null, uid)) || dispatcher.maxDelaySeconds || 120;
-    const sdrPhone = db.getSetting('sdr_notification_phone', null, uid) || (isAdmin ? process.env.SDR_NOTIFICATION_PHONE || '' : '');
-    const crmUrl = db.getSetting('crm_webhook_url', null, uid) || (isAdmin ? process.env.CRM_WEBHOOK_URL || `https://central.legadomidia.com/api/capture/${currentDestinationToken}` : '');
-    const crmKey = db.getSetting('crm_api_key', null, uid) || (isAdmin ? process.env.CRM_API_BEARER_TOKEN || '' : '');
+    const sdrPhone = db.getSetting('sdr_notification_phone', null, uid) || (isRootAgency ? process.env.SDR_NOTIFICATION_PHONE || '' : '');
+    const crmUrl = db.getSetting('crm_webhook_url', null, uid) || (isRootAgency ? process.env.CRM_WEBHOOK_URL || `https://central.legadomidia.com/api/capture/${currentDestinationToken}` : '');
+    const crmKey = db.getSetting('crm_api_key', null, uid) || (isRootAgency ? process.env.CRM_API_BEARER_TOKEN || '' : '');
 
     const officialUser = db.getSetting('official_instagram_user', null, uid) || '';
     const officialAiActive = db.getSetting('official_ai_enabled', '1', uid) !== '0' ? '1' : '0';
-    const officialIcpCriteria = db.getSetting('official_icp_criteria', null, uid) || (isAdmin
+    const officialIcpCriteria = db.getSetting('official_icp_criteria', null, uid) || (isRootAgency
       ? `Faturamento mensal mínimo a partir de R$ ${currentIcpMinRevenue.toLocaleString('pt-BR')}/mês.`
       : currentAiQualificationRules);
 
@@ -1130,6 +1145,7 @@ app.get('/api/dashboard/config', (req, res) => {
       success: true,
       config: {
         IS_ADMIN: isAdmin,
+        IS_ROOT_AGENCY: isRootAgency,
         AI_AGENT_NAME: currentAiAgentName,
         COMPANY_NAME: currentCompanyName,
         COMPANY_CONTEXT: currentCompanyContext,
@@ -1272,8 +1288,8 @@ app.post('/api/dashboard/config', (req, res) => {
 app.post('/api/dashboard/config/reset-templates', (req, res) => {
   try {
     const uid = req.user.id;
-    const isAdmin = req.user.role === 'admin';
-    const defaultsSource = isAdmin ? {
+    const isRootAgency = Number(uid) === db.getAdminUserId();
+    const defaultsSource = isRootAgency ? {
       aiAgentName: 'Amanda',
       companyName: 'Legado Performance',
       companyContext: 'assessoria de crescimento comercial e IA para empresas',
@@ -1717,17 +1733,38 @@ app.post('/api/dashboard/outbound', async (req, res) => {
   }
 });
 
+function migrateLegacyRootExportsToRootAdmin() {
+  try {
+    const rootDir = settings.paths.exportsDir;
+    if (!fs.existsSync(rootDir)) return;
+    const rootAdminDir = path.join(rootDir, `user_${db.getAdminUserId()}`);
+    for (const fileName of fs.readdirSync(rootDir)) {
+      if (!fileName.endsWith('.xlsx')) continue;
+      const srcPath = path.join(rootDir, fileName);
+      if (!fs.statSync(srcPath).isFile()) continue;
+      fs.mkdirSync(rootAdminDir, { recursive: true });
+      const destPath = path.join(rootAdminDir, fileName);
+      if (!fs.existsSync(destPath)) {
+        fs.renameSync(srcPath, destPath);
+      }
+    }
+  } catch (err) {
+    console.warn(`⚠️ [Exports Migration] Aviso ao migrar planilhas legadas: ${err.message}`);
+  }
+}
+
+migrateLegacyRootExportsToRootAdmin();
+
 app.get('/api/dashboard/exports', (req, res) => {
   try {
     const uid = req.user.id;
     const userDir = path.join(settings.paths.exportsDir, `user_${uid}`);
     const files = [];
 
-    const collectFromDir = (dir) => {
-      if (!fs.existsSync(dir)) return;
-      for (const fileName of fs.readdirSync(dir)) {
+    if (fs.existsSync(userDir)) {
+      for (const fileName of fs.readdirSync(userDir)) {
         if (!fileName.endsWith('.xlsx')) continue;
-        const fullPath = path.join(dir, fileName);
+        const fullPath = path.join(userDir, fileName);
         if (!fs.statSync(fullPath).isFile()) continue;
         const stat = fs.statSync(fullPath);
         files.push({
@@ -1738,11 +1775,6 @@ app.get('/api/dashboard/exports', (req, res) => {
           downloadUrl: `/api/dashboard/exports/${encodeURIComponent(fileName)}`
         });
       }
-    };
-
-    collectFromDir(userDir);
-    if (req.user.role === 'admin') {
-      collectFromDir(settings.paths.exportsDir);
     }
 
     files.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -1756,15 +1788,9 @@ app.get('/api/dashboard/exports/:filename', (req, res) => {
   try {
     const safeFileName = path.basename(req.params.filename);
     const userPath = path.join(settings.paths.exportsDir, `user_${req.user.id}`, safeFileName);
-    const legacyAdminPath = req.user.role === 'admin'
-      ? path.join(settings.paths.exportsDir, safeFileName)
-      : null;
 
     if (fs.existsSync(userPath)) {
       return res.download(userPath, safeFileName);
-    }
-    if (legacyAdminPath && fs.existsSync(legacyAdminPath)) {
-      return res.download(legacyAdminPath, safeFileName);
     }
     return res.status(404).json({ success: false, error: 'Planilha não encontrada.' });
   } catch (err) {

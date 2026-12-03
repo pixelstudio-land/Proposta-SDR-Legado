@@ -1306,6 +1306,7 @@ document.addEventListener('DOMContentLoaded', () => {
           });
         } else if (crmDestinationGroup) {
           crmDestinationGroup.classList.add('hidden');
+          if (cfgCrmDestination) cfgCrmDestination.innerHTML = '';
         }
       } catch (e) {
         console.warn('Erro ao carregar destinos CRM:', e);
@@ -1642,17 +1643,17 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       usersTableBody.innerHTML = users.map(u => {
-        const isSelf = Number(u.id) === Number(currentUser.id);
+        const isAdminRow = u.role === 'admin';
         const isActive = Number(u.active) === 1;
         const statusPill = isActive
           ? '<span class="status-pill running">Ativo</span>'
           : '<span class="status-pill" style="background: rgba(239,68,68,0.12); color: var(--red); border-color: rgba(239,68,68,0.3);">Inativo</span>';
-        const roleBadge = u.role === 'admin'
+        const roleBadge = isAdminRow
           ? '<span class="badge-official" style="font-size: 10px;">ADMIN</span>'
           : '<span class="records-pill font-mono">USER</span>';
         const editBtn = `<button type="button" class="btn btn-secondary btn-xs btn-edit-user" data-user-id="${u.id}" data-user-email="${escapeHtml(u.email)}" data-max-chips="${u.max_chips}" data-role="${u.role}">Editar</button>`;
-        const toggleBtn = isSelf
-          ? '<span style="font-size: 11px; color: var(--text-muted);">Você (Admin)</span>'
+        const toggleBtn = isAdminRow
+          ? '<span style="font-size: 11px; color: var(--text-muted);">Admin Protegido</span>'
           : `<button type="button" class="btn ${isActive ? 'btn-secondary' : 'btn-emerald'} btn-xs btn-toggle-user-active" data-user-id="${u.id}" data-next-active="${isActive ? '0' : '1'}" style="${isActive ? 'color: var(--red); border-color: var(--red-border);' : ''}">
                ${isActive ? 'Desativar' : 'Ativar'}
              </button>`;
@@ -1682,9 +1683,9 @@ document.addEventListener('DOMContentLoaded', () => {
           if (editUserPassword) editUserPassword.value = '';
           if (editUserMaxChips) editUserMaxChips.value = btn.dataset.maxChips || '1';
           if (editUserRole) {
-            const isTargetSelf = Number(btn.dataset.userId) === Number(currentUser.id);
+            const isTargetAdmin = btn.dataset.role === 'admin';
             editUserRole.value = btn.dataset.role || 'user';
-            editUserRole.disabled = isTargetSelf;
+            editUserRole.disabled = isTargetAdmin;
           }
           if (editUserFeedback) {
             editUserFeedback.textContent = '';
