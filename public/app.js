@@ -214,6 +214,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const cfgCrmApiKey = document.getElementById('cfgCrmApiKey');
   const cfgWaMinDelay = document.getElementById('cfgWaMinDelay');
   const cfgWaMaxDelay = document.getElementById('cfgWaMaxDelay');
+  const cfgWaScheduleStart = document.getElementById('cfgWaScheduleStart');
+  const cfgWaScheduleEnd = document.getElementById('cfgWaScheduleEnd');
+  const cfgWaScheduleDays = document.getElementById('cfgWaScheduleDays');
+  const cfgWaDailyLimit = document.getElementById('cfgWaDailyLimit');
+  const cfgWaAutoMineEnabled = document.getElementById('cfgWaAutoMineEnabled');
+  const cfgWaAutoMineLimit = document.getElementById('cfgWaAutoMineLimit');
+  const cfgWaAutoMineQueries = document.getElementById('cfgWaAutoMineQueries');
+  const waDispatcherIntervalDisplay = document.getElementById('waDispatcherIntervalDisplay');
   const cfgWaPitchTemplate = document.getElementById('cfgWaPitchTemplate');
   const cfgInstaColdTemplate = document.getElementById('cfgInstaColdTemplate');
   const cfgAmandaInbound = document.getElementById('cfgAmandaInbound');
@@ -1338,6 +1346,13 @@ document.addEventListener('DOMContentLoaded', () => {
       if (cfgCrmApiKey && c.CRM_API_KEY) cfgCrmApiKey.value = c.CRM_API_KEY;
       if (cfgWaMinDelay && c.WHATSAPP_MIN_DELAY) cfgWaMinDelay.value = c.WHATSAPP_MIN_DELAY;
       if (cfgWaMaxDelay && c.WHATSAPP_MAX_DELAY) cfgWaMaxDelay.value = c.WHATSAPP_MAX_DELAY;
+      if (cfgWaScheduleStart && c.WHATSAPP_SCHEDULE_START) cfgWaScheduleStart.value = c.WHATSAPP_SCHEDULE_START;
+      if (cfgWaScheduleEnd && c.WHATSAPP_SCHEDULE_END) cfgWaScheduleEnd.value = c.WHATSAPP_SCHEDULE_END;
+      if (cfgWaScheduleDays && c.WHATSAPP_SCHEDULE_DAYS) cfgWaScheduleDays.value = c.WHATSAPP_SCHEDULE_DAYS;
+      if (cfgWaDailyLimit && c.WHATSAPP_DAILY_LIMIT) cfgWaDailyLimit.value = c.WHATSAPP_DAILY_LIMIT;
+      if (cfgWaAutoMineEnabled && c.WHATSAPP_AUTO_MINE_ENABLED !== undefined) cfgWaAutoMineEnabled.value = String(c.WHATSAPP_AUTO_MINE_ENABLED);
+      if (cfgWaAutoMineLimit && c.WHATSAPP_AUTO_MINE_LIMIT) cfgWaAutoMineLimit.value = c.WHATSAPP_AUTO_MINE_LIMIT;
+      if (cfgWaAutoMineQueries && c.WHATSAPP_AUTO_MINE_QUERIES !== undefined) cfgWaAutoMineQueries.value = c.WHATSAPP_AUTO_MINE_QUERIES;
       if (cfgWaPitchTemplate && (c.WHATSAPP_COLD_PITCH_TEMPLATE || c.WHATSAPP_PITCH_TEMPLATE)) {
         cfgWaPitchTemplate.value = c.WHATSAPP_COLD_PITCH_TEMPLATE || c.WHATSAPP_PITCH_TEMPLATE;
       }
@@ -1402,8 +1417,15 @@ document.addEventListener('DOMContentLoaded', () => {
       CRM_API_KEY: cfgCrmApiKey ? cfgCrmApiKey.value.trim() : '',
       CRM_DESTINATION_TOKEN: cfgCrmDestination ? cfgCrmDestination.value.trim() : '',
       ICP_MIN_REVENUE: cfgIcpMinRevenue ? parseInt(cfgIcpMinRevenue.value, 10) || 30000 : 30000,
-      WHATSAPP_MIN_DELAY: cfgWaMinDelay ? parseInt(cfgWaMinDelay.value, 10) : 60,
-      WHATSAPP_MAX_DELAY: cfgWaMaxDelay ? parseInt(cfgWaMaxDelay.value, 10) : 120,
+      WHATSAPP_MIN_DELAY: cfgWaMinDelay ? parseInt(cfgWaMinDelay.value, 10) : 300,
+      WHATSAPP_MAX_DELAY: cfgWaMaxDelay ? parseInt(cfgWaMaxDelay.value, 10) : 600,
+      WHATSAPP_DAILY_LIMIT: cfgWaDailyLimit ? parseInt(cfgWaDailyLimit.value, 10) || 20 : 20,
+      WHATSAPP_SCHEDULE_START: cfgWaScheduleStart ? cfgWaScheduleStart.value : '09:00',
+      WHATSAPP_SCHEDULE_END: cfgWaScheduleEnd ? cfgWaScheduleEnd.value : '18:00',
+      WHATSAPP_SCHEDULE_DAYS: cfgWaScheduleDays ? cfgWaScheduleDays.value : '1,2,3,4,5',
+      WHATSAPP_AUTO_MINE_ENABLED: cfgWaAutoMineEnabled ? cfgWaAutoMineEnabled.value : '0',
+      WHATSAPP_AUTO_MINE_LIMIT: cfgWaAutoMineLimit ? parseInt(cfgWaAutoMineLimit.value, 10) || 25 : 25,
+      WHATSAPP_AUTO_MINE_QUERIES: cfgWaAutoMineQueries ? cfgWaAutoMineQueries.value.trim() : '',
       WHATSAPP_PITCH_TEMPLATE: cfgWaPitchTemplate ? cfgWaPitchTemplate.value.trim() : '',
       WHATSAPP_COLD_PITCH_TEMPLATE: cfgWaPitchTemplate ? cfgWaPitchTemplate.value.trim() : '',
       INSTAGRAM_COLD_PITCH_TEMPLATE: cfgInstaColdTemplate ? cfgInstaColdTemplate.value.trim() : '',
@@ -2511,11 +2533,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const s = data.status;
       if (waDispatcherPendingCount) waDispatcherPendingCount.textContent = s.pendingCount || 0;
-      if (waDispatcherSentToday) waDispatcherSentToday.textContent = s.sentToday || 0;
+      if (waDispatcherSentToday) waDispatcherSentToday.textContent = `${s.sentToday || 0} / ${s.dailyLimit || 20}`;
+      if (waDispatcherIntervalDisplay) {
+        const minLabel = (s.minDelaySeconds >= 60 && s.minDelaySeconds % 60 === 0) ? `${s.minDelaySeconds / 60}m` : `${s.minDelaySeconds}s`;
+        const maxLabel = (s.maxDelaySeconds >= 60 && s.maxDelaySeconds % 60 === 0) ? `${s.maxDelaySeconds / 60}m` : `${s.maxDelaySeconds}s`;
+        waDispatcherIntervalDisplay.textContent = `${s.scheduleStart || '09:00'}–${s.scheduleEnd || '18:00'} • ${minLabel}–${maxLabel}`;
+      }
 
       if (s.isRunning) {
-        waDispatcherStatusBadge.className = 'status-pill running';
-        waDispatcherStatusBadge.textContent = 'Ativa (Enviando)';
+        if (s.waitingReason) {
+          waDispatcherStatusBadge.className = 'status-pill';
+          waDispatcherStatusBadge.style.cssText = 'background: rgba(245,158,11,0.16); color: var(--amber); border-color: rgba(245,158,11,0.4);';
+          waDispatcherStatusBadge.textContent = s.sentToday >= s.dailyLimit
+            ? `Meta ${s.sentToday}/${s.dailyLimit}`
+            : `Aguardando ${s.scheduleStart || '09:00'}`;
+        } else {
+          waDispatcherStatusBadge.className = 'status-pill running';
+          waDispatcherStatusBadge.style.cssText = '';
+          waDispatcherStatusBadge.textContent = 'Ativa (Enviando)';
+        }
         if (waDispatcherBtnText) waDispatcherBtnText.textContent = 'Pausar Fila de Disparo';
         if (btnToggleWaDispatcher) btnToggleWaDispatcher.className = 'btn btn-secondary-dark btn-sm';
         if (waDispatcherIcon) {
@@ -2523,6 +2559,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       } else {
         waDispatcherStatusBadge.className = 'status-pill idle';
+        waDispatcherStatusBadge.style.cssText = '';
         waDispatcherStatusBadge.textContent = 'Pausada';
         if (waDispatcherBtnText) waDispatcherBtnText.textContent = 'Ligar Fila de Disparo';
         if (btnToggleWaDispatcher) btnToggleWaDispatcher.className = 'btn btn-secondary btn-sm';
@@ -2534,6 +2571,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (s.lastError) {
         waDispatcherFeedback.textContent = s.lastError;
         waDispatcherFeedback.className = 'feedback-text error';
+      } else if (s.isRunning && s.waitingReason) {
+        waDispatcherFeedback.textContent = s.waitingReason;
+        waDispatcherFeedback.className = 'feedback-text';
       } else if (s.isRunning) {
         waDispatcherFeedback.textContent = s.currentLead ? `Abordando: ${s.currentLead.company_name || s.currentLead.phone}...` : 'Aguardando próximo ciclo seguro...';
         waDispatcherFeedback.className = 'feedback-text success';

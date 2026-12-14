@@ -204,8 +204,8 @@
             </div>
             <span id="waDispatcherStatusBadge" class="status-pill idle">Pausada</span>
           </div>
-          <p style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px; line-height: 1.5;">
-            Aborda automaticamente no WhatsApp as empresas mineradas com número validado, usando abordagem B2B consultiva e atraso anti-ban (60s a 120s).
+          <p id="waDispatcherDesc" style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px; line-height: 1.5;">
+            Aborda automaticamente no WhatsApp em horário comercial (Brasília) com intervalo orgânico anti-ban e meta diária de aquecimento.
           </p>
 
           <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; background: var(--bg-card); padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
@@ -214,12 +214,12 @@
               <div id="waDispatcherPendingCount" class="font-mono text-gold" style="font-size: 16px; font-weight: 700; margin-top: 2px;">0</div>
             </div>
             <div>
-              <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Hoje</div>
-              <div id="waDispatcherSentToday" class="font-mono" style="font-size: 16px; font-weight: 700; margin-top: 2px; color: var(--emerald);">0</div>
+              <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Hoje / Meta</div>
+              <div id="waDispatcherSentToday" class="font-mono" style="font-size: 16px; font-weight: 700; margin-top: 2px; color: var(--emerald);">0 / 20</div>
             </div>
             <div>
-              <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Intervalo Seguro</div>
-              <div class="font-mono" style="font-size: 12px; font-weight: 600; margin-top: 5px; color: var(--text-secondary);">60s &ndash; 120s</div>
+              <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Janela &amp; Intervalo</div>
+              <div id="waDispatcherIntervalDisplay" class="font-mono" style="font-size: 11px; font-weight: 600; margin-top: 5px; color: var(--text-secondary);">09:00–18:00 &bull; 5–10m</div>
             </div>
           </div>
 
@@ -882,6 +882,51 @@
               </div>
             </div>
 
+            <!-- Seção 4: Agenda de Aquecimento & Auto-Mineração (Brasília) -->
+            <div class="settings-form-title" style="margin-top: 24px;">
+              <span>Agenda de Aquecimento &amp; Auto-Mineração Diária (Brasília)</span>
+            </div>
+
+            <div class="settings-grid">
+              <div class="form-field">
+                <label for="cfgWaScheduleStart" class="form-label">Início dos Disparos (BRT)</label>
+                <input type="time" id="cfgWaScheduleStart" class="form-input font-mono" value="09:00">
+              </div>
+              <div class="form-field">
+                <label for="cfgWaScheduleEnd" class="form-label">Fim dos Disparos (BRT)</label>
+                <input type="time" id="cfgWaScheduleEnd" class="form-input font-mono" value="18:00">
+              </div>
+              <div class="form-field">
+                <label for="cfgWaScheduleDays" class="form-label">Dias Permitidos</label>
+                <select id="cfgWaScheduleDays" class="form-input">
+                  <option value="1,2,3,4,5">Segunda a Sexta</option>
+                  <option value="1,2,3,4,5,6">Segunda a Sábado</option>
+                  <option value="0,1,2,3,4,5,6">Todos os dias</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="cfgWaDailyLimit" class="form-label">Meta Diária (Aquecimento)</label>
+                <input type="number" id="cfgWaDailyLimit" class="form-input font-mono" value="20" min="1" max="500">
+                <span class="form-hint">Ao bater a meta, aguarda até o próximo dia útil sem desligar a fila.</span>
+              </div>
+              <div class="form-field">
+                <label for="cfgWaAutoMineEnabled" class="form-label">Auto-Mineração Diária (08:50 BRT)</label>
+                <select id="cfgWaAutoMineEnabled" class="form-input">
+                  <option value="1">Ligada (gira 1 nicho/cidade por dia)</option>
+                  <option value="0">Desligada (somente mineração manual)</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="cfgWaAutoMineLimit" class="form-label">Empresas por Mineração Diária</label>
+                <input type="number" id="cfgWaAutoMineLimit" class="form-input font-mono" value="25" min="5" max="100">
+              </div>
+              <div class="form-field span-2">
+                <label for="cfgWaAutoMineQueries" class="form-label">Lista Rotativa de Nichos/Cidades (1 por linha)</label>
+                <textarea id="cfgWaAutoMineQueries" class="form-input" rows="4" style="resize: vertical; font-size: 13px; line-height: 1.5; font-family: inherit;" placeholder="Ex:&#10;empresas de revestimentos em Campinas SP&#10;móveis planejados em Ribeirão Preto SP"></textarea>
+                <span class="form-hint">A cada dia útil o robô minera a próxima linha automaticamente (10 min antes do início dos disparos).</span>
+              </div>
+            </div>
+
             <!-- Bloco Escondido: Configurações Avançadas de Engenheiro -->
             <details class="engineer-details" style="margin-top: 18px;">
               <summary class="engineer-summary">
@@ -911,11 +956,11 @@
                   </div>
                   <div class="form-field">
                     <label for="cfgWaMinDelay" class="form-label">Intervalo Mínimo de Envio (segundos)</label>
-                    <input type="number" id="cfgWaMinDelay" class="form-input font-mono" value="60" min="10" max="600">
+                    <input type="number" id="cfgWaMinDelay" class="form-input font-mono" value="300" min="10" max="1800">
                   </div>
                   <div class="form-field">
                     <label for="cfgWaMaxDelay" class="form-label">Intervalo Máximo de Envio (segundos)</label>
-                    <input type="number" id="cfgWaMaxDelay" class="form-input font-mono" value="120" min="20" max="900">
+                    <input type="number" id="cfgWaMaxDelay" class="form-input font-mono" value="600" min="20" max="3600">
                   </div>
                   <div class="form-field span-2" style="margin-top: 8px;">
                     <button type="button" id="btnValidateLeadsWa" class="btn btn-secondary btn-sm">
@@ -1238,6 +1283,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

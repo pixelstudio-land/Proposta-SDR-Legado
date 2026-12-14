@@ -25,7 +25,14 @@ import {
   isNativeConnectedForUser,
   sendCloserAlert
 } from '../../integrations/whatsapp-client.js';
-import { getDispatcherForUser, stopDispatcherForUser } from '../3-miner-gmn/whatsapp-dispatcher.js';
+import {
+  getDispatcherForUser,
+  stopDispatcherForUser,
+  resumeEnabledDispatchers,
+  getBrasiliaTimeParts,
+  parseScheduleDays,
+  parseTimeToMinutes
+} from '../3-miner-gmn/whatsapp-dispatcher.js';
 import { verifyPassword, signJwt, verifyJwt, parseCookies } from '../../utils/auth.js';
 
 const app = express();
@@ -1124,8 +1131,15 @@ app.get('/api/dashboard/config', (req, res) => {
     const currentIcpMinRevenue = Number(db.getSetting('icp_min_revenue', null, uid)) || defaultsSource.icpMinRevenue || 30000;
     const currentDestinationToken = db.getSetting('crm_destination_token', null, uid) || (isRootAgency ? settings.defaults.crmDestinationToken : '');
 
-    const currentMinDelay = Number(db.getSetting('whatsapp_min_delay', null, uid)) || dispatcher.minDelaySeconds || 60;
-    const currentMaxDelay = Number(db.getSetting('whatsapp_max_delay', null, uid)) || dispatcher.maxDelaySeconds || 120;
+    const currentMinDelay = Number(db.getSetting('whatsapp_min_delay', null, uid)) || dispatcher.minDelaySeconds || 300;
+    const currentMaxDelay = Number(db.getSetting('whatsapp_max_delay', null, uid)) || dispatcher.maxDelaySeconds || 600;
+    const currentDailyLimit = Number(db.getSetting('whatsapp_daily_limit', null, uid)) || dispatcher.dailyLimit || 20;
+    const currentScheduleStart = db.getSetting('whatsapp_schedule_start', null, uid) || '09:00';
+    const currentScheduleEnd = db.getSetting('whatsapp_schedule_end', null, uid) || '18:00';
+    const currentScheduleDays = db.getSetting('whatsapp_schedule_days', null, uid) || '1,2,3,4,5';
+    const currentAutoMineEnabled = db.getSetting('whatsapp_auto_mine_enabled', '0', uid) === '1' ? '1' : '0';
+    const currentAutoMineLimit = Number(db.getSetting('whatsapp_auto_mine_limit', null, uid)) || 25;
+    const currentAutoMineQueries = db.getSetting('whatsapp_auto_mine_queries', '', uid) || '';
     const sdrPhone = db.getSetting('sdr_notification_phone', null, uid) || (isRootAgency ? process.env.SDR_NOTIFICATION_PHONE || '' : '');
     const closerPhone = db.getSetting('closer_whatsapp_phone', null, uid) || '';
     const closerNotifyEnabled = db.getSetting('closer_notify_enabled', '0', uid) === '1' ? '1' : '0';
@@ -1170,6 +1184,13 @@ app.get('/api/dashboard/config', (req, res) => {
         AMANDA_OUTBOUND_INSTRUCTIONS: currentAmandaOutbound,
         WHATSAPP_MIN_DELAY: currentMinDelay,
         WHATSAPP_MAX_DELAY: currentMaxDelay,
+        WHATSAPP_DAILY_LIMIT: currentDailyLimit,
+        WHATSAPP_SCHEDULE_START: currentScheduleStart,
+        WHATSAPP_SCHEDULE_END: currentScheduleEnd,
+        WHATSAPP_SCHEDULE_DAYS: currentScheduleDays,
+        WHATSAPP_AUTO_MINE_ENABLED: currentAutoMineEnabled,
+        WHATSAPP_AUTO_MINE_LIMIT: currentAutoMineLimit,
+        WHATSAPP_AUTO_MINE_QUERIES: currentAutoMineQueries,
         OFFICIAL_INSTAGRAM_USER: officialUser,
         OFFICIAL_AI_ENABLED: officialAiActive,
         OFFICIAL_ICP_CRITERIA: officialIcpCriteria,
@@ -1209,6 +1230,13 @@ app.post('/api/dashboard/config', (req, res) => {
       AMANDA_OUTBOUND_INSTRUCTIONS,
       WHATSAPP_MIN_DELAY,
       WHATSAPP_MAX_DELAY,
+      WHATSAPP_DAILY_LIMIT,
+      WHATSAPP_SCHEDULE_START,
+      WHATSAPP_SCHEDULE_END,
+      WHATSAPP_SCHEDULE_DAYS,
+      WHATSAPP_AUTO_MINE_ENABLED,
+      WHATSAPP_AUTO_MINE_LIMIT,
+      WHATSAPP_AUTO_MINE_QUERIES,
       OFFICIAL_INSTAGRAM_USER,
       OFFICIAL_AI_ENABLED,
       OFFICIAL_ICP_CRITERIA
@@ -1274,10 +1302,31 @@ app.post('/api/dashboard/config', (req, res) => {
     }
 
     if (WHATSAPP_MIN_DELAY !== undefined) {
-      db.setSetting('whatsapp_min_delay', parseInt(WHATSAPP_MIN_DELAY, 10), uid);
+      db.setSetting('whatsapp_min_delay', Math.max(10, parseInt(WHATSAPP_MIN_DELAY, 10) || 300), uid);
     }
     if (WHATSAPP_MAX_DELAY !== undefined) {
-      db.setSetting('whatsapp_max_delay', parseInt(WHATSAPP_MAX_DELAY, 10), uid);
+      db.setSetting('whatsapp_max_delay', Math.max(10, parseInt(WHATSAPP_MAX_DELAY, 10) || 600), uid);
+    }
+    if (WHATSAPP_DAILY_LIMIT !== undefined) {
+      db.setSetting('whatsapp_daily_limit', Math.max(1, parseInt(WHATSAPP_DAILY_LIMIT, 10) || 20), uid);
+    }
+    if (WHATSAPP_SCHEDULE_START !== undefined && /^\d{1,2}:\d{2}$/.test(String(WHATSAPP_SCHEDULE_START).trim())) {
+      db.setSetting('whatsapp_schedule_start', String(WHATSAPP_SCHEDULE_START).trim(), uid);
+    }
+    if (WHATSAPP_SCHEDULE_END !== undefined && /^\d{1,2}:\d{2}$/.test(String(WHATSAPP_SCHEDULE_END).trim())) {
+      db.setSetting('whatsapp_schedule_end', String(WHATSAPP_SCHEDULE_END).trim(), uid);
+    }
+    if (WHATSAPP_SCHEDULE_DAYS !== undefined && String(WHATSAPP_SCHEDULE_DAYS).trim() !== '') {
+      db.setSetting('whatsapp_schedule_days', parseScheduleDays(WHATSAPP_SCHEDULE_DAYS).sort().join(','), uid);
+    }
+    if (WHATSAPP_AUTO_MINE_ENABLED !== undefined) {
+      db.setSetting('whatsapp_auto_mine_enabled', String(WHATSAPP_AUTO_MINE_ENABLED) === '1' || WHATSAPP_AUTO_MINE_ENABLED === true ? '1' : '0', uid);
+    }
+    if (WHATSAPP_AUTO_MINE_LIMIT !== undefined) {
+      db.setSetting('whatsapp_auto_mine_limit', Math.max(5, Math.min(100, parseInt(WHATSAPP_AUTO_MINE_LIMIT, 10) || 25)), uid);
+    }
+    if (WHATSAPP_AUTO_MINE_QUERIES !== undefined) {
+      db.setSetting('whatsapp_auto_mine_queries', String(WHATSAPP_AUTO_MINE_QUERIES).trim(), uid);
     }
     if (OFFICIAL_INSTAGRAM_USER !== undefined) {
       db.setSetting('official_instagram_user', String(OFFICIAL_INSTAGRAM_USER).replace(/^@/, '').trim(), uid);
@@ -1292,6 +1341,10 @@ app.post('/api/dashboard/config', (req, res) => {
     getDispatcherForUser(uid).updateConfig({
       minDelaySeconds: WHATSAPP_MIN_DELAY,
       maxDelaySeconds: WHATSAPP_MAX_DELAY,
+      dailyLimit: WHATSAPP_DAILY_LIMIT,
+      scheduleStart: WHATSAPP_SCHEDULE_START,
+      scheduleEnd: WHATSAPP_SCHEDULE_END,
+      scheduleDays: WHATSAPP_SCHEDULE_DAYS,
       pitchTemplate: activeColdPitch
     });
 
@@ -1861,16 +1914,95 @@ app.get(['/', '/dashboard'], (req, res) => {
   return res.send('Dashboard Web Carregando...');
 });
 
+let autoMinerTimerId = null;
+
+export function runAutoMinerCheckOnce(now = new Date()) {
+  const parts = getBrasiliaTimeParts(now);
+  const users = db.getAllUsers();
+
+  for (const u of users) {
+    if (!u.active) continue;
+    const uid = Number(u.id);
+    if (db.getSetting('whatsapp_auto_mine_enabled', '0', uid) !== '1') continue;
+
+    const scheduleDays = db.getSetting('whatsapp_schedule_days', '1,2,3,4,5', uid) || '1,2,3,4,5';
+    if (!parseScheduleDays(scheduleDays).includes(parts.dayOfWeek)) continue;
+
+    const scheduleStart = db.getSetting('whatsapp_schedule_start', '09:00', uid) || '09:00';
+    const scheduleEnd = db.getSetting('whatsapp_schedule_end', '18:00', uid) || '18:00';
+    const startMin = parseTimeToMinutes(scheduleStart, 9 * 60);
+    const endMin = parseTimeToMinutes(scheduleEnd, 18 * 60);
+    // Dispara auto-mineração até 10 min antes da janela (ex.: 08:50 para 09:00)
+    if (parts.minutesOfDay < Math.max(0, startMin - 10) || parts.minutesOfDay >= endMin) continue;
+
+    const lastDate = db.getSetting('whatsapp_auto_mine_last_date', '', uid) || '';
+    if (lastDate === parts.dateKey) continue;
+
+    const rawQueries = db.getSetting('whatsapp_auto_mine_queries', '', uid) || '';
+    const queries = rawQueries
+      .split('\n')
+      .map(q => q.trim())
+      .filter(q => q.length >= 4);
+    if (queries.length === 0) continue;
+
+    const state = getMinerState(uid);
+    if (state.status === 'running') continue;
+
+    const cursor = parseInt(db.getSetting('whatsapp_auto_mine_cursor', '0', uid) || '0', 10) || 0;
+    const chosenQuery = queries[cursor % queries.length];
+    const nextCursor = (cursor + 1) % queries.length;
+    const limit = Math.max(5, Math.min(100, parseInt(db.getSetting('whatsapp_auto_mine_limit', '25', uid) || '25', 10) || 25));
+
+    db.setSetting('whatsapp_auto_mine_last_date', parts.dateKey, uid);
+    db.setSetting('whatsapp_auto_mine_cursor', String(nextCursor), uid);
+
+    Object.assign(state, {
+      status: 'running',
+      query: chosenQuery,
+      limit,
+      startedAt: new Date().toISOString(),
+      completedAt: null,
+      lastResult: null,
+      error: null
+    });
+
+    appendLog('miner', `[Auto-Miner ${parts.dateKey}] Iniciando mineração diária: "${chosenQuery}" (${limit} empresas)...`, 'info', uid);
+
+    runGmnPipeline({ query: chosenQuery, limit, fromApi: true, userId: uid })
+      .then(result => {
+        state.status = 'completed';
+        state.completedAt = new Date().toISOString();
+        state.lastResult = result;
+        appendLog('miner', `[Auto-Miner] Concluído! ${result.total} empresas coletadas para "${chosenQuery}".`, 'success', uid);
+      })
+      .catch(err => {
+        state.status = 'error';
+        state.completedAt = new Date().toISOString();
+        state.error = err.message;
+        appendLog('miner', `[Auto-Miner] Falha ao minerar "${chosenQuery}": ${err.message}`, 'error', uid);
+      });
+  }
+}
+
 const PORT = settings.server.port;
 const server = app.listen(PORT, () => {
   console.log(`🚀 [Legado SDR SaaS] Servidor multi-tenant ativo na porta ${PORT}`);
   initPersistedWhatsAppSessions().catch(err => {
     console.warn(`⚠️ [WhatsApp Baileys] Inicialização em background: ${err.message}`);
   });
+  resumeEnabledDispatchers();
+  autoMinerTimerId = setInterval(() => {
+    try {
+      runAutoMinerCheckOnce();
+    } catch (err) {
+      console.warn(`⚠️ [Auto-Miner] Erro no scheduler: ${err.message}`);
+    }
+  }, 60000);
 });
 
 function gracefulShutdown() {
   console.log('\n🛑 Encerrando servidor graciosamente...');
+  if (autoMinerTimerId) clearInterval(autoMinerTimerId);
   server.close(() => {
     db.close();
     console.log('✅ Banco de dados fechado e servidor finalizado.');

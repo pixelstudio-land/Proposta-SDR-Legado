@@ -7,6 +7,66 @@ import {
 } from '../../integrations/whatsapp-client.js';
 
 /**
+ * Converte Date UTC para componentes do horário de Brasília (UTC-3)
+ */
+export function getBrasiliaTimeParts(now = new Date()) {
+  const brMs = now.getTime() - 3 * 60 * 60 * 1000;
+  const br = new Date(brMs);
+  const year = br.getUTCFullYear();
+  const month = String(br.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(br.getUTCDate()).padStart(2, '0');
+  const hour = br.getUTCHours();
+  const minute = br.getUTCMinutes();
+  const dayOfWeek = br.getUTCDay(); // 0=Dom, 1=Seg, ..., 5=Sex, 6=Sáb
+  return {
+    dateKey: `${year}-${month}-${day}`,
+    dayOfWeek,
+    hour,
+    minute,
+    minutesOfDay: hour * 60 + minute
+  };
+}
+
+export function parseTimeToMinutes(hhmm = '09:00', fallbackMinutes = 540) {
+  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return fallbackMinutes;
+  const h = Math.min(23, Math.max(0, parseInt(m[1], 10)));
+  const min = Math.min(59, Math.max(0, parseInt(m[2], 10)));
+  return h * 60 + min;
+}
+
+export function parseScheduleDays(daysStr = '1,2,3,4,5') {
+  const parsed = String(daysStr || '1,2,3,4,5')
+    .split(',')
+    .map(x => parseInt(x.trim(), 10))
+    .filter(n => !Number.isNaN(n) && n >= 0 && n <= 6);
+  return parsed.length > 0 ? Array.from(new Set(parsed)) : [1, 2, 3, 4, 5];
+}
+
+export function formatScheduleDaysLabel(daysStr = '1,2,3,4,5') {
+  const norm = parseScheduleDays(daysStr).sort().join(',');
+  if (norm === '1,2,3,4,5') return 'Seg–Sex';
+  if (norm === '1,2,3,4,5,6') return 'Seg–Sáb';
+  if (norm === '0,1,2,3,4,5,6') return 'Todos os dias';
+  const names = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  return parseScheduleDays(daysStr).map(d => names[d]).join(', ');
+}
+
+export function isWithinDispatchSchedule({
+  scheduleStart = '09:00',
+  scheduleEnd = '18:00',
+  scheduleDays = '1,2,3,4,5'
+} = {}, now = new Date()) {
+  const parts = getBrasiliaTimeParts(now);
+  const allowedDays = parseScheduleDays(scheduleDays);
+  if (!allowedDays.includes(parts.dayOfWeek)) return false;
+
+  const startMin = parseTimeToMinutes(scheduleStart, 9 * 60);
+  const endMin = parseTimeToMinutes(scheduleEnd, 18 * 60);
+  return parts.minutesOfDay >= startMin && parts.minutesOfDay < endMin;
+}
+
+/**
  * Formata dinamicamente o template de disparo frio de WhatsApp substituindo todas as variáveis contextuais
  */
 export function formatTemplateMessage(template, lead) {
@@ -48,8 +108,7 @@ export function formatTemplateMessage(template, lead) {
     city = lead.niche.split('cidade')[1].trim();
   }
 
-  const now = new Date();
-  const brHour = (now.getUTCHours() - 3 + 24) % 24;
+  const brHour = getBrasiliaTimeParts().hour;
   let saudacao = 'Olá';
   if (brHour >= 5 && brHour < 12) {
     saudacao = 'Bom dia';
@@ -75,28 +134,41 @@ class TenantWhatsAppDispatcher {
     this.isRunning = false;
     this.timerId = null;
 
-    const savedMinDelay = db.getSetting('whatsapp_min_delay', null, this.userId);
-    const savedMaxDelay = db.getSetting('whatsapp_max_delay', null, this.userId);
-    this.minDelaySeconds = savedMinDelay ? parseInt(savedMinDelay, 10) : 60;
-    this.maxDelaySeconds = savedMaxDelay ? parseInt(savedMaxDelay, 10) : 120;
-    this.dailyLimit = 50;
     this.lastSentAt = null;
     this.nextRunAt = null;
     this.currentLead = null;
     this.lastError = null;
+    this.waitingReason = null;
     this.roundRobinCursor = 0;
     this.lastChipUsed = null;
 
     this.defaultTemplate =
-`{saudacao}, tudo bem? Vi a {empresa} aqui no Google ({nota} ★ com {avaliacoes} avaliações) em {cidade} e achei o posicionamento de vocês excelente.
+`{saudacao}, tudo bem? Vi a {empresa} aqui no Google ({nota} ★ com {avaliacoes} avaliações) em {cidade} e gostei muito do posicionamento de vocês.
 
-Acompanho o mercado de {nicho} e desenvolvemos uma operação comercial com IA para acelerar o fechamento de orçamentos e agendamentos diretamente no WhatsApp.
+Acompanho empresas de {nicho} e ajudamos negócios a gerar mais pedidos de orçamento e organizar o comercial sem depender só de indicação.
 
-Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria para a {empresa}?`;
+Faz sentido eu te mostrar rapidinho como funciona?`;
 
+    this.syncSettingsFromDb();
+  }
+
+  syncSettingsFromDb() {
+    const savedMinDelay = db.getSetting('whatsapp_min_delay', null, this.userId);
+    const savedMaxDelay = db.getSetting('whatsapp_max_delay', null, this.userId);
+    const savedDailyLimit = db.getSetting('whatsapp_daily_limit', null, this.userId);
+    const savedStart = db.getSetting('whatsapp_schedule_start', null, this.userId);
+    const savedEnd = db.getSetting('whatsapp_schedule_end', null, this.userId);
+    const savedDays = db.getSetting('whatsapp_schedule_days', null, this.userId);
     const savedTemplate =
       db.getSetting('whatsapp_cold_pitch_template', null, this.userId) ||
       db.getSetting('whatsapp_pitch_template', null, this.userId);
+
+    this.minDelaySeconds = savedMinDelay ? Math.max(10, parseInt(savedMinDelay, 10)) : 300;
+    this.maxDelaySeconds = savedMaxDelay ? Math.max(this.minDelaySeconds, parseInt(savedMaxDelay, 10)) : Math.max(this.minDelaySeconds, 600);
+    this.dailyLimit = savedDailyLimit ? Math.max(1, parseInt(savedDailyLimit, 10)) : 20;
+    this.scheduleStart = savedStart || '09:00';
+    this.scheduleEnd = savedEnd || '18:00';
+    this.scheduleDays = savedDays || '1,2,3,4,5';
     this.pitchTemplate = savedTemplate || this.defaultTemplate;
   }
 
@@ -107,7 +179,7 @@ Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria p
         FROM message_logs
         WHERE user_id = ?
           AND sender_account = 'whatsapp_dispatcher'
-          AND date(sent_at) = date('now')
+          AND date(sent_at, '-3 hours') = date('now', '-3 hours')
       `).get(this.userId);
       return row ? Number(row.count) : 0;
     } catch {
@@ -161,18 +233,14 @@ Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria p
   }
 
   getStatus() {
+    this.syncSettingsFromDb();
     const sentToday = this.getSentTodayCount();
     const pendingCount = this.getPendingLeadsCount();
-
-    const savedTemplate =
-      db.getSetting('whatsapp_cold_pitch_template', null, this.userId) ||
-      db.getSetting('whatsapp_pitch_template', null, this.userId);
-    if (savedTemplate) this.pitchTemplate = savedTemplate;
-
-    const savedMinDelay = db.getSetting('whatsapp_min_delay', null, this.userId);
-    if (savedMinDelay) this.minDelaySeconds = parseInt(savedMinDelay, 10);
-    const savedMaxDelay = db.getSetting('whatsapp_max_delay', null, this.userId);
-    if (savedMaxDelay) this.maxDelaySeconds = parseInt(savedMaxDelay, 10);
+    const inScheduleWindow = isWithinDispatchSchedule({
+      scheduleStart: this.scheduleStart,
+      scheduleEnd: this.scheduleEnd,
+      scheduleDays: this.scheduleDays
+    });
 
     return {
       isRunning: this.isRunning,
@@ -182,25 +250,55 @@ Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria p
       pendingCount,
       minDelaySeconds: this.minDelaySeconds,
       maxDelaySeconds: this.maxDelaySeconds,
+      scheduleStart: this.scheduleStart,
+      scheduleEnd: this.scheduleEnd,
+      scheduleDays: this.scheduleDays,
+      scheduleDaysLabel: formatScheduleDaysLabel(this.scheduleDays),
+      inScheduleWindow,
+      waitingReason: this.waitingReason,
       lastSentAt: this.lastSentAt,
       nextRunAt: this.nextRunAt,
       currentLead: this.currentLead,
       lastError: this.lastError,
-      pitchTemplate: this.pitchTemplate
+      pitchTemplate: this.pitchTemplate,
+      autoMineEnabled: db.getSetting('whatsapp_auto_mine_enabled', '0', this.userId) === '1',
+      autoMineLastDate: db.getSetting('whatsapp_auto_mine_last_date', '', this.userId) || ''
     };
   }
 
-  updateConfig({ minDelaySeconds, maxDelaySeconds, dailyLimit, pitchTemplate } = {}) {
-    if (minDelaySeconds !== undefined) {
-      this.minDelaySeconds = Math.max(10, parseInt(minDelaySeconds, 10));
+  updateConfig({
+    minDelaySeconds,
+    maxDelaySeconds,
+    dailyLimit,
+    scheduleStart,
+    scheduleEnd,
+    scheduleDays,
+    pitchTemplate
+  } = {}) {
+    this.syncSettingsFromDb();
+    if (minDelaySeconds !== undefined && minDelaySeconds !== '') {
+      this.minDelaySeconds = Math.max(10, parseInt(minDelaySeconds, 10) || 300);
       db.setSetting('whatsapp_min_delay', this.minDelaySeconds, this.userId);
     }
-    if (maxDelaySeconds !== undefined) {
-      this.maxDelaySeconds = Math.max(this.minDelaySeconds, parseInt(maxDelaySeconds, 10));
+    if (maxDelaySeconds !== undefined && maxDelaySeconds !== '') {
+      this.maxDelaySeconds = Math.max(this.minDelaySeconds, parseInt(maxDelaySeconds, 10) || 600);
       db.setSetting('whatsapp_max_delay', this.maxDelaySeconds, this.userId);
     }
-    if (dailyLimit !== undefined) {
-      this.dailyLimit = Math.max(1, parseInt(dailyLimit, 10));
+    if (dailyLimit !== undefined && dailyLimit !== '') {
+      this.dailyLimit = Math.max(1, parseInt(dailyLimit, 10) || 20);
+      db.setSetting('whatsapp_daily_limit', this.dailyLimit, this.userId);
+    }
+    if (scheduleStart !== undefined && /^\d{1,2}:\d{2}$/.test(String(scheduleStart).trim())) {
+      this.scheduleStart = String(scheduleStart).trim();
+      db.setSetting('whatsapp_schedule_start', this.scheduleStart, this.userId);
+    }
+    if (scheduleEnd !== undefined && /^\d{1,2}:\d{2}$/.test(String(scheduleEnd).trim())) {
+      this.scheduleEnd = String(scheduleEnd).trim();
+      db.setSetting('whatsapp_schedule_end', this.scheduleEnd, this.userId);
+    }
+    if (scheduleDays !== undefined && String(scheduleDays).trim() !== '') {
+      this.scheduleDays = parseScheduleDays(scheduleDays).sort().join(',');
+      db.setSetting('whatsapp_schedule_days', this.scheduleDays, this.userId);
     }
     if (pitchTemplate && typeof pitchTemplate === 'string') {
       this.pitchTemplate = pitchTemplate;
@@ -210,18 +308,26 @@ Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria p
     return this.getStatus();
   }
 
-  start() {
+  start({ persist = true } = {}) {
+    if (persist) {
+      db.setSetting('whatsapp_dispatcher_enabled', '1', this.userId);
+    }
     if (this.isRunning) return this.getStatus();
     this.isRunning = true;
     this.lastError = null;
-    this.scheduleNextTick(1000);
+    this.waitingReason = null;
+    this.scheduleNextTick(1500);
     return this.getStatus();
   }
 
-  pause() {
+  pause({ persist = true } = {}) {
+    if (persist) {
+      db.setSetting('whatsapp_dispatcher_enabled', '0', this.userId);
+    }
     this.isRunning = false;
     this.currentLead = null;
     this.nextRunAt = null;
+    this.waitingReason = null;
     if (this.timerId) {
       clearTimeout(this.timerId);
       this.timerId = null;
@@ -244,7 +350,7 @@ Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria p
       this.executeTick().catch(err => {
         console.error(`❌ [WhatsApp Dispatcher User #${this.userId}] Erro no tick:`, err.message);
         if (this.isRunning) {
-          this.scheduleNextTick(15000);
+          this.scheduleNextTick(30000);
         }
       });
     }, delayMs);
@@ -259,28 +365,52 @@ Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria p
       return;
     }
 
-    // Busca todos os chips ATIVOS e não restritos pertencentes ao tenant
-    const activeChips = getConnectedSessionsForUser(this.userId);
-    if (!activeChips || activeChips.length === 0) {
-      this.lastError = 'Nenhum chip WhatsApp conectado (ou todos estão RESTRITOS). Conecte um chip pelo QR Code.';
-      this.scheduleNextTick(15000);
+    this.syncSettingsFromDb();
+
+    // 1. Trava de janela comercial (Brasília UTC-3) — mantém fila armada e aguarda próximo horário útil
+    if (!isWithinDispatchSchedule({
+      scheduleStart: this.scheduleStart,
+      scheduleEnd: this.scheduleEnd,
+      scheduleDays: this.scheduleDays
+    })) {
+      this.currentLead = null;
+      this.lastError = null;
+      this.waitingReason = `Aguardando horário comercial (${this.scheduleStart}–${this.scheduleEnd}, ${formatScheduleDaysLabel(this.scheduleDays)} BRT).`;
+      this.scheduleNextTick(60000);
       return;
     }
 
+    // 2. Meta diária (reseta às 00:00 BRT) — NÃO desliga a fila; retoma sozinho às 09:00 do próximo dia útil
     const sentToday = this.getSentTodayCount();
     if (sentToday >= this.dailyLimit) {
-      this.lastError = `Limite diário atingido (${sentToday}/${this.dailyLimit} envios). Fila pausada por segurança.`;
-      this.pause();
+      this.currentLead = null;
+      this.lastError = null;
+      this.waitingReason = `Meta diária atingida (${sentToday}/${this.dailyLimit}). Retoma às ${this.scheduleStart} (${formatScheduleDaysLabel(this.scheduleDays)}).`;
+      this.scheduleNextTick(60000);
       return;
     }
 
-    const lead = this.getNextPendingLead();
-    if (!lead) {
+    // 3. Busca todos os chips ATIVOS e não restritos pertencentes ao tenant
+    const activeChips = getConnectedSessionsForUser(this.userId);
+    if (!activeChips || activeChips.length === 0) {
       this.currentLead = null;
+      this.waitingReason = null;
+      this.lastError = 'Nenhum chip WhatsApp conectado (ou todos estão RESTRITOS). Conecte um chip pelo QR Code.';
       this.scheduleNextTick(30000);
       return;
     }
 
+    // 4. Busca próximo lead validado pendente
+    const lead = this.getNextPendingLead();
+    if (!lead) {
+      this.currentLead = null;
+      this.lastError = null;
+      this.waitingReason = 'Fila sem leads validados pendentes. Aguardando mineração automática ou manual...';
+      this.scheduleNextTick(60000);
+      return;
+    }
+
+    this.waitingReason = null;
     this.currentLead = {
       id: lead.id,
       name: lead.name,
@@ -289,11 +419,7 @@ Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria p
     };
 
     const company = lead.company_name || lead.name || 'sua empresa';
-    const activeTemplate =
-      db.getSetting('whatsapp_cold_pitch_template', null, this.userId) ||
-      db.getSetting('whatsapp_pitch_template', null, this.userId) ||
-      this.pitchTemplate;
-    const messageText = formatTemplateMessage(activeTemplate, lead);
+    const messageText = formatTemplateMessage(this.pitchTemplate, lead);
 
     // Rotação Round-Robin: Lead 1 -> Chip A, Lead 2 -> Chip B...
     const startIdx = this.roundRobinCursor % activeChips.length;
@@ -320,7 +446,7 @@ Vocês teriam 2 minutinhos para ver uma demonstração rápida de como ficaria p
           db.addConversationMessage(lead.id, 'assistant', messageText, this.userId);
           db.updateLead(lead.id, { status: 'in_qualification' }, this.userId);
 
-          console.log(`✅ [WhatsApp Dispatcher User #${this.userId}] Enviado para ${company} via Chip #${chip.id} (${chip.session_name})`);
+          console.log(`✅ [WhatsApp Dispatcher User #${this.userId}] Enviado para ${company} via Chip #${chip.id} (${chip.session_name}) [${sentToday + 1}/${this.dailyLimit} hoje]`);
           delivered = true;
           break;
         }
@@ -389,4 +515,27 @@ export function stopDispatcherForUser(userId) {
   }
 }
 
-export default { getDispatcherForUser, stopDispatcherForUser, formatTemplateMessage };
+export function resumeEnabledDispatchers() {
+  try {
+    const users = db.getAllUsers();
+    for (const u of users) {
+      if (!u.active) continue;
+      if (db.getSetting('whatsapp_dispatcher_enabled', '0', u.id) === '1') {
+        const disp = getDispatcherForUser(u.id);
+        disp.start({ persist: false });
+        console.log(`⏰ [WhatsApp Dispatcher] Fila persistida retomada para user #${u.id} (${u.email}) [${disp.scheduleStart}–${disp.scheduleEnd}, ${formatScheduleDaysLabel(disp.scheduleDays)}, limite ${disp.dailyLimit}/dia].`);
+      }
+    }
+  } catch (err) {
+    console.warn(`⚠️ [WhatsApp Dispatcher] Erro ao retomar filas persistidas: ${err.message}`);
+  }
+}
+
+export default {
+  getDispatcherForUser,
+  stopDispatcherForUser,
+  resumeEnabledDispatchers,
+  formatTemplateMessage,
+  getBrasiliaTimeParts,
+  isWithinDispatchSchedule
+};
