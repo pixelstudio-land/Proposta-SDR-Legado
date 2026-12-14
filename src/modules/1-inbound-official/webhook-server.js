@@ -22,7 +22,8 @@ import {
   disconnectNativeWhatsAppForSession,
   deleteSessionForUser,
   subscribeSessionEvents,
-  isNativeConnectedForUser
+  isNativeConnectedForUser,
+  sendCloserAlert
 } from '../../integrations/whatsapp-client.js';
 import { getDispatcherForUser, stopDispatcherForUser } from '../3-miner-gmn/whatsapp-dispatcher.js';
 import { verifyPassword, signJwt, verifyJwt, parseCookies } from '../../utils/auth.js';
@@ -1126,6 +1127,9 @@ app.get('/api/dashboard/config', (req, res) => {
     const currentMinDelay = Number(db.getSetting('whatsapp_min_delay', null, uid)) || dispatcher.minDelaySeconds || 60;
     const currentMaxDelay = Number(db.getSetting('whatsapp_max_delay', null, uid)) || dispatcher.maxDelaySeconds || 120;
     const sdrPhone = db.getSetting('sdr_notification_phone', null, uid) || (isRootAgency ? process.env.SDR_NOTIFICATION_PHONE || '' : '');
+    const closerPhone = db.getSetting('closer_whatsapp_phone', null, uid) || '';
+    const closerNotifyEnabled = db.getSetting('closer_notify_enabled', '0', uid) === '1' ? '1' : '0';
+    const waAiAutoReplyEnabled = db.getSetting('whatsapp_ai_autoreply_enabled', '1', uid) !== '0' ? '1' : '0';
     const crmUrl = db.getSetting('crm_webhook_url', null, uid) || (isRootAgency ? process.env.CRM_WEBHOOK_URL || `https://central.legadomidia.com/api/capture/${currentDestinationToken}` : '');
     const crmKey = db.getSetting('crm_api_key', null, uid) || (isRootAgency ? process.env.CRM_API_BEARER_TOKEN || '' : '');
 
@@ -1152,6 +1156,9 @@ app.get('/api/dashboard/config', (req, res) => {
         AI_QUALIFICATION_RULES: currentAiQualificationRules,
         OPENAI_API_KEY: maskedOpenAiKey,
         SDR_NOTIFICATION_PHONE: sdrPhone,
+        CLOSER_WHATSAPP_PHONE: closerPhone,
+        CLOSER_NOTIFY_ENABLED: closerNotifyEnabled,
+        WHATSAPP_AI_AUTOREPLY_ENABLED: waAiAutoReplyEnabled,
         CRM_WEBHOOK_URL: crmUrl,
         CRM_API_KEY: crmKey,
         CRM_DESTINATION_TOKEN: currentDestinationToken,
@@ -1188,6 +1195,9 @@ app.post('/api/dashboard/config', (req, res) => {
       AI_QUALIFICATION_RULES,
       OPENAI_API_KEY,
       SDR_NOTIFICATION_PHONE,
+      CLOSER_WHATSAPP_PHONE,
+      CLOSER_NOTIFY_ENABLED,
+      WHATSAPP_AI_AUTOREPLY_ENABLED,
       CRM_WEBHOOK_URL,
       CRM_API_KEY,
       CRM_DESTINATION_TOKEN,
@@ -1221,6 +1231,15 @@ app.post('/api/dashboard/config', (req, res) => {
     }
     if (SDR_NOTIFICATION_PHONE !== undefined) {
       db.setSetting('sdr_notification_phone', String(SDR_NOTIFICATION_PHONE).trim(), uid);
+    }
+    if (CLOSER_WHATSAPP_PHONE !== undefined) {
+      db.setSetting('closer_whatsapp_phone', String(CLOSER_WHATSAPP_PHONE).replace(/\D/g, '').trim(), uid);
+    }
+    if (CLOSER_NOTIFY_ENABLED !== undefined) {
+      db.setSetting('closer_notify_enabled', String(CLOSER_NOTIFY_ENABLED) === '1' || CLOSER_NOTIFY_ENABLED === true ? '1' : '0', uid);
+    }
+    if (WHATSAPP_AI_AUTOREPLY_ENABLED !== undefined) {
+      db.setSetting('whatsapp_ai_autoreply_enabled', String(WHATSAPP_AI_AUTOREPLY_ENABLED) === '1' || WHATSAPP_AI_AUTOREPLY_ENABLED === true ? '1' : '0', uid);
     }
     if (CRM_DESTINATION_TOKEN !== undefined && String(CRM_DESTINATION_TOKEN).trim() !== '') {
       const cleanToken = String(CRM_DESTINATION_TOKEN).trim();
@@ -1347,6 +1366,42 @@ app.post('/api/dashboard/leads/:id/sync-crm', async (req, res) => {
       return res.status(200).json({ success: true, message: 'Lead enviado e Dossiê injetado no CRM com sucesso!', result });
     }
     return res.status(400).json({ success: false, error: result.error });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/dashboard/leads/:id/notify-closer', async (req, res) => {
+  try {
+    const lead = db.getLeadById(req.params.id, req.user.id);
+    if (!lead) {
+      return res.status(404).json({ success: false, error: 'Lead não encontrado no banco.' });
+    }
+
+    const overridePhone = req.body?.phone ? String(req.body.phone).replace(/\D/g, '') : null;
+    const result = await sendCloserAlert(lead, overridePhone);
+    if (result.success) {
+      appendLog('whatsapp', `Notificação específica enviada ao Closer para lead #${lead.id} (${lead.company_name || lead.identifier}).`, 'success', req.user.id);
+      return res.status(200).json({ success: true, message: 'Notificação enviada ao Closer com sucesso!', result });
+    }
+    return res.status(400).json({ success: false, error: result.error });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/dashboard/leads/:id/toggle-ai', (req, res) => {
+  try {
+    const lead = db.getLeadById(req.params.id, req.user.id);
+    if (!lead) {
+      return res.status(404).json({ success: false, error: 'Lead não encontrado no banco.' });
+    }
+    const nextPaused = req.body?.paused !== undefined
+      ? Boolean(req.body.paused)
+      : Number(lead.ai_paused) !== 1;
+    const updated = db.setLeadAiPaused(lead.id, nextPaused, req.user.id);
+    appendLog('whatsapp', `IA ${nextPaused ? 'pausada' : 'retomada'} manualmente para lead #${lead.id} (${lead.company_name || lead.identifier}).`, 'info', req.user.id);
+    return res.status(200).json({ success: true, lead: updated });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }

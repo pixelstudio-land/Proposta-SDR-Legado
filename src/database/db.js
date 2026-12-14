@@ -323,7 +323,12 @@ class AppDatabase {
         }
       }
 
-      // G. Garante UPDATE explícito vinculando quaisquer registros órfãos ao admin inicial
+      // G. Garante coluna ai_paused em leads (para pausa imediata quando humano responder no celular)
+      if (this.tableExists('leads') && !this.hasColumn('leads', 'ai_paused')) {
+        this.db.exec('ALTER TABLE leads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0;');
+      }
+
+      // H. Garante UPDATE explícito vinculando quaisquer registros órfãos ao admin inicial
       const tablesToBackfill = ['leads', 'app_settings', 'instagram_accounts', 'conversation_history', 'message_logs', 'blacklist', 'wa_sessions'];
       for (const tbl of tablesToBackfill) {
         if (this.tableExists(tbl) && this.hasColumn(tbl, 'user_id')) {
@@ -730,6 +735,71 @@ class AppDatabase {
     if (!id) return null;
     const uid = this.requireUserId(userId);
     return this.stmtGetLeadById.get(Number(id), uid) || null;
+  }
+
+  findLeadByPhone(userId, rawPhone) {
+    if (!rawPhone) return null;
+    const uid = this.requireUserId(userId);
+    let digits = String(rawPhone).replace(/\D/g, '');
+    if (digits.length < 8) return null;
+
+    const candidates = new Set([digits]);
+    if (digits.startsWith('55') && digits.length >= 12) {
+      candidates.add(digits.slice(2));
+    } else if (digits.length === 10 || digits.length === 11) {
+      candidates.add(`55${digits}`);
+    }
+
+    // Variações brasileiras com/sem 9º dígito
+    for (const c of Array.from(candidates)) {
+      if (c.startsWith('55') && c.length === 13 && c[4] === '9') {
+        candidates.add(c.slice(0, 4) + c.slice(5));
+        candidates.add(c.slice(2, 4) + c.slice(5));
+      } else if (c.startsWith('55') && c.length === 12) {
+        candidates.add(c.slice(0, 4) + '9' + c.slice(4));
+        candidates.add(c.slice(2, 4) + '9' + c.slice(4));
+      } else if (c.length === 11 && c[2] === '9') {
+        candidates.add(c.slice(0, 2) + c.slice(3));
+        candidates.add(`55${c.slice(0, 2)}${c.slice(3)}`);
+      } else if (c.length === 10) {
+        candidates.add(`${c.slice(0, 2)}9${c.slice(2)}`);
+        candidates.add(`55${c.slice(0, 2)}9${c.slice(2)}`);
+      }
+    }
+
+    const list = Array.from(candidates);
+    const placeholders = list.map(() => '?').join(',');
+    return this.db.prepare(`
+      SELECT * FROM leads
+      WHERE user_id = ?
+        AND (phone IN (${placeholders}) OR identifier IN (${placeholders}))
+      ORDER BY updated_at DESC, id DESC
+      LIMIT 1
+    `).get(uid, ...list, ...list) || null;
+  }
+
+  wasLeadProspected(lead, userId) {
+    if (!lead) return false;
+    const uid = this.requireUserId(userId || lead.user_id);
+    if (['miner_gmn', 'outbound_instagram', 'whatsapp'].includes(lead.source)) {
+      return true;
+    }
+    const logRow = this.db.prepare(`
+      SELECT id FROM message_logs
+      WHERE user_id = ? AND lead_id = ? AND sender_account = 'whatsapp_dispatcher'
+      LIMIT 1
+    `).get(uid, Number(lead.id));
+    return Boolean(logRow);
+  }
+
+  setLeadAiPaused(leadId, paused, userId) {
+    const uid = this.requireUserId(userId);
+    this.db.prepare(`
+      UPDATE leads
+      SET ai_paused = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND user_id = ?
+    `).run(paused ? 1 : 0, Number(leadId), uid);
+    return this.getLeadById(leadId, uid);
   }
 
   createOrUpdateLead(leadData, userId) {

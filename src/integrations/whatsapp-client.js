@@ -154,11 +154,221 @@ function clearRuntimeReconnectTimer(rt) {
   }
 }
 
+const sentByBotMessageIds = new Map();
+const pendingIncomingReplies = new Map();
+
+function rememberBotMessageId(messageId) {
+  if (!messageId) return;
+  const now = Date.now();
+  sentByBotMessageIds.set(String(messageId), now);
+  if (sentByBotMessageIds.size > 500) {
+    for (const [id, ts] of sentByBotMessageIds) {
+      if (now - ts > 15 * 60 * 1000) sentByBotMessageIds.delete(id);
+    }
+  }
+}
+
+function isBotMessageId(messageId) {
+  if (!messageId) return false;
+  return sentByBotMessageIds.has(String(messageId));
+}
+
+function cancelPendingAutoReply(userId, leadId) {
+  const key = `${Number(userId)}:${Number(leadId)}`;
+  const entry = pendingIncomingReplies.get(key);
+  if (entry?.timer) {
+    clearTimeout(entry.timer);
+  }
+  pendingIncomingReplies.delete(key);
+}
+
+function extractIncomingText(msg) {
+  const m = msg?.message;
+  if (!m) return '';
+  const unwrapped = m.ephemeralMessage?.message || m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m;
+  return String(
+    unwrapped.conversation ||
+    unwrapped.extendedTextMessage?.text ||
+    unwrapped.imageMessage?.caption ||
+    unwrapped.videoMessage?.caption ||
+    unwrapped.buttonsResponseMessage?.selectedDisplayText ||
+    unwrapped.listResponseMessage?.title ||
+    unwrapped.templateButtonReplyMessage?.selectedDisplayText ||
+    ''
+  ).trim();
+}
+
+function resolveIncomingPhone(msg) {
+  const remoteJid = String(msg?.key?.remoteJid || '');
+  if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast' || remoteJid.endsWith('@newsletter')) {
+    return { jid: null, phone: null };
+  }
+
+  let phoneSource = remoteJid;
+  if (remoteJid.endsWith('@lid')) {
+    phoneSource = String(msg?.key?.remoteJidAlt || msg?.key?.senderPn || msg?.key?.participant || '');
+  }
+  const digits = phoneSource.split('@')[0].split(':')[0].replace(/\D/g, '');
+  return {
+    jid: remoteJid,
+    phone: digits.length >= 8 ? digits : null
+  };
+}
+
+export async function processQueuedAutoReply(userId, chipId, leadId) {
+  const uid = Number(userId);
+  const sid = Number(chipId);
+  const key = `${uid}:${Number(leadId)}`;
+  const entry = pendingIncomingReplies.get(key);
+  pendingIncomingReplies.delete(key);
+  if (!entry || !entry.texts.length) return;
+
+  const combinedText = entry.texts.join('\n').trim();
+  const replyJid = entry.jid;
+  if (!combinedText || !replyJid) return;
+
+  // Checa novamente antes de chamar OpenAI (caso humano tenha assumido durante o debounce)
+  const freshLeadBeforeAi = db.getLeadById(leadId, uid);
+  if (!freshLeadBeforeAi || Number(freshLeadBeforeAi.ai_paused) === 1) return;
+  if (!db.wasLeadProspected(freshLeadBeforeAi, uid)) return;
+  if (db.getSetting('whatsapp_ai_autoreply_enabled', '1', uid) === '0') return;
+
+  try {
+    const [
+      { default: openaiClient },
+      { default: memoryManager },
+      { default: qualification },
+      { default: transbordo }
+    ] = await Promise.all([
+      import('../ai/openai-client.js'),
+      import('../modules/1-inbound-official/memory-manager.js'),
+      import('../modules/1-inbound-official/qualification.js'),
+      import('../modules/1-inbound-official/transbordo.js')
+    ]);
+
+    const historyBefore = memoryManager.getConversationHistory(freshLeadBeforeAi.id, 15, uid);
+    const messagesForAi = [
+      ...historyBefore,
+      { role: 'user', content: combinedText }
+    ];
+
+    const aiResponse = await openaiClient.processInboundConversation(messagesForAi, {
+      ...freshLeadBeforeAi,
+      user_id: uid,
+      mode: 'outbound',
+      source: freshLeadBeforeAi.source || 'miner_gmn'
+    });
+
+    // Checa novamente após resposta da OpenAI (caso humano tenha digitado enquanto a IA pensava)
+    const freshLeadAfterAi = db.getLeadById(leadId, uid);
+    if (!freshLeadAfterAi || Number(freshLeadAfterAi.ai_paused) === 1) {
+      db.addConversationMessage(freshLeadBeforeAi.id, 'user', combinedText, uid);
+      return;
+    }
+
+    memoryManager.saveTurn(freshLeadAfterAi.id, combinedText, aiResponse.reply_message, uid);
+
+    const updatedLead = qualification.evaluateAndSaveLead(
+      freshLeadAfterAi.id,
+      aiResponse.extracted_data || {},
+      aiResponse.status || freshLeadAfterAi.status,
+      uid
+    );
+
+    const sendRes = await sendNativeTextMessageForUser(uid, replyJid, aiResponse.reply_message, sid);
+    if (!sendRes.success) {
+      console.warn(`⚠️ [WA Auto-Reply] Falha ao enviar resposta para lead #${updatedLead.id}: ${sendRes.error}`);
+      return;
+    }
+
+    console.log(`🤖 [WA Auto-Reply User #${uid} Chip #${sid}] Lead #${updatedLead.id} respondido (status=${updatedLead.status}).`);
+
+    if (updatedLead.status === 'qualified') {
+      await transbordo.executeTransbordo(updatedLead);
+      // Pausa a IA imediatamente após handoff para o closer assumir sem interferência
+      db.setLeadAiPaused(updatedLead.id, true, uid);
+      console.log(`✅ [WA Auto-Reply] Lead #${updatedLead.id} qualificado -> transbordo executado e IA pausada para handoff humano.`);
+    }
+  } catch (err) {
+    console.error(`❌ [WA Auto-Reply User #${uid}] Erro ao processar lead #${leadId}:`, err.message);
+  }
+}
+
+export async function handleIncomingWhatsAppUpsert(userId, chipId, upsert, { debounceMs = 5000 } = {}) {
+  const uid = Number(userId);
+  const sid = Number(chipId);
+  if (!upsert || upsert.type !== 'notify' || !Array.isArray(upsert.messages)) return;
+
+  const owner = db.getUserById(uid);
+  if (!owner || !owner.active) return;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  for (const msg of upsert.messages) {
+    if (!msg?.key) continue;
+
+    const rawTs = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0);
+    if (rawTs > 0 && nowSec - rawTs > 180) continue;
+
+    const { jid, phone } = resolveIncomingPhone(msg);
+    if (!jid || !phone) continue;
+
+    // 1. Mensagem enviada por "mim" (fromMe)
+    if (msg.key.fromMe) {
+      if (isBotMessageId(msg.key.id)) continue;
+
+      const lead = db.findLeadByPhone(uid, phone);
+      if (lead && db.wasLeadProspected(lead, uid)) {
+        cancelPendingAutoReply(uid, lead.id);
+        db.setLeadAiPaused(lead.id, true, uid);
+        const humanText = extractIncomingText(msg);
+        if (humanText) {
+          db.addConversationMessage(lead.id, 'assistant', `[Atendimento humano] ${humanText}`, uid);
+        }
+        console.log(`⏸️ [WA Auto-Reply User #${uid}] IA PAUSADA imediatamente para lead #${lead.id} (${phone}) — resposta humana detectada no celular.`);
+      }
+      continue;
+    }
+
+    // 2. Mensagem recebida de contato externo
+    const text = extractIncomingText(msg);
+    if (!text) continue;
+
+    // REGRA ESTRITA: só responde leads prospectados pelo sistema
+    const lead = db.findLeadByPhone(uid, phone);
+    if (!lead || !db.wasLeadProspected(lead, uid)) continue;
+
+    if (Number(lead.ai_paused) === 1) continue;
+    if (db.getSetting('whatsapp_ai_autoreply_enabled', '1', uid) === '0') continue;
+
+    const key = `${uid}:${lead.id}`;
+    const existing = pendingIncomingReplies.get(key);
+    if (existing) {
+      clearTimeout(existing.timer);
+      existing.texts.push(text);
+      existing.jid = jid;
+      existing.timer = setTimeout(() => {
+        processQueuedAutoReply(uid, sid, lead.id).catch(() => {});
+      }, debounceMs);
+    } else {
+      const entry = {
+        jid,
+        texts: [text],
+        timer: setTimeout(() => {
+          processQueuedAutoReply(uid, sid, lead.id).catch(() => {});
+        }, debounceMs)
+      };
+      pendingIncomingReplies.set(key, entry);
+    }
+  }
+}
+
 function closeSocketSafely(sock) {
   if (!sock) return;
   try {
     sock.ev?.removeAllListeners?.('connection.update');
     sock.ev?.removeAllListeners?.('creds.update');
+    sock.ev?.removeAllListeners?.('messages.upsert');
     sock.end(undefined);
   } catch (_) {}
 }
@@ -277,6 +487,12 @@ export async function initNativeWhatsAppForSession(userId, sessionId = null, { f
 
     rt.sock = sock;
     sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('messages.upsert', (upsert) => {
+      if (rt.sock !== sock) return;
+      handleIncomingWhatsAppUpsert(uid, sid, upsert).catch(err => {
+        console.warn(`⚠️ [WA Auto-Reply ${rt.key}] Erro no evento messages.upsert: ${err.message}`);
+      });
+    });
 
     sock.ev.on('connection.update', async (update) => {
       if (rt.sock !== sock) return;
@@ -726,6 +942,9 @@ export async function sendNativeTextMessageForUser(userId, phone, text, sessionI
     }
 
     const result = await rt.sock.sendMessage(jid, { text });
+    if (result?.key?.id) {
+      rememberBotMessageId(result.key.id);
+    }
     return {
       success: true,
       data: result,
@@ -794,6 +1013,51 @@ ${directLink}`;
   return sendNativeTextMessageForUser(userId, sdrPhone, alertMessage);
 }
 
+export async function sendCloserAlert(leadData, overridePhone = null) {
+  const userId = leadData.user_id || db.getAdminUserId();
+  const configuredPhone = overridePhone || db.getSetting('closer_whatsapp_phone', null, userId) || '';
+  const closerPhone = String(configuredPhone).replace(/\D/g, '');
+  if (!closerPhone) {
+    return {
+      success: false,
+      error: 'WhatsApp do Closer não configurado. Defina o número nas Configurações do painel.'
+    };
+  }
+
+  const companyBrand = db.getSetting('company_name', null, userId)
+    || (Number(userId) === db.getAdminUserId() ? 'LEGADO PERFORMANCE' : 'SDR IA');
+  const leadPhone = leadData.phone ? `+${String(leadData.phone).replace(/\D/g, '')}` : 'Não informado';
+  const cleanDigits = leadData.phone ? String(leadData.phone).replace(/\D/g, '') : '';
+  const directLink = cleanDigits ? `https://wa.me/${cleanDigits}` : 'N/A';
+
+  let lastSnippet = '';
+  try {
+    const hist = db.getConversationHistory(leadData.id, 4, userId);
+    if (hist.length > 0) {
+      lastSnippet = hist
+        .map(m => `${m.role === 'assistant' ? 'Amanda' : 'Lead'}: ${String(m.content).slice(0, 180)}`)
+        .join('\n');
+    }
+  } catch (_) {}
+
+  const alertMessage =
+`*PASSAGEM PARA CLOSER — ${companyBrand.toUpperCase()}*
+
+*Empresa:* ${leadData.company_name || leadData.name || 'Em aberto'}
+*Contato:* ${leadData.name || 'Responsável'} (${leadPhone})
+*Nicho:* ${leadData.niche || 'Geral'}
+*Faturamento / Porte:* ${leadData.revenue_range || 'A confirmar na call'}
+*Status:* ${leadData.status || 'qualified'}
+
+*Resumo / Dor Identificada:*
+_${leadData.ai_summary || 'Lead demonstrou interesse e pediu sequência com o especialista.'}_
+${lastSnippet ? `\n*Últimas mensagens:*\n${lastSnippet}\n` : ''}
+*Chamar Lead no WhatsApp:*
+${directLink}`;
+
+  return sendNativeTextMessageForUser(userId, closerPhone, alertMessage);
+}
+
 class WhatsAppBaileysClient {
   initPersistedWhatsAppSessions() {
     return initPersistedWhatsAppSessions();
@@ -837,6 +1101,10 @@ class WhatsAppBaileysClient {
 
   sendSdrAlert(leadData) {
     return sendSdrAlert(leadData);
+  }
+
+  sendCloserAlert(leadData, overridePhone = null) {
+    return sendCloserAlert(leadData, overridePhone);
   }
 
   checkWhatsappNumbersForUser(userId, phonesArray = [], sessionId = null) {

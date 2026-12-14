@@ -16,6 +16,7 @@ class LeadTransbordoEngine {
       leadId: lead.id,
       transbordoExecuted: true,
       whatsappAlert: null,
+      closerAlert: null,
       crmInjection: null
     };
 
@@ -24,6 +25,20 @@ class LeadTransbordoEngine {
       results.whatsappAlert = waResponse;
     } catch (waErr) {
       results.whatsappAlert = { success: false, error: waErr.message };
+    }
+
+    // Notificação automática opcional para o closer (desligada por padrão se só o SDR receber inicialmente)
+    const closerAutoEnabled = db.getSetting('closer_notify_enabled', '0', userId) === '1';
+    if (closerAutoEnabled) {
+      try {
+        const sdrDigits = String(db.getSetting('sdr_notification_phone', '', userId) || '').replace(/\D/g, '');
+        const closerDigits = String(db.getSetting('closer_whatsapp_phone', '', userId) || '').replace(/\D/g, '');
+        if (closerDigits && closerDigits !== sdrDigits) {
+          results.closerAlert = await whatsappClient.sendCloserAlert(lead);
+        }
+      } catch (closerErr) {
+        results.closerAlert = { success: false, error: closerErr.message };
+      }
     }
 
     if (!lead.crm_synced) {

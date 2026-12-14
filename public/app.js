@@ -205,6 +205,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const formApiSettings = document.getElementById('formApiSettings');
   const cfgOpenAiKey = document.getElementById('cfgOpenAiKey');
   const cfgSdrPhone = document.getElementById('cfgSdrPhone');
+  const cfgCloserPhone = document.getElementById('cfgCloserPhone');
+  const cfgCloserNotifyEnabled = document.getElementById('cfgCloserNotifyEnabled');
+  const cfgWaAiAutoReply = document.getElementById('cfgWaAiAutoReply');
   const cfgCrmDestination = document.getElementById('cfgCrmDestination');
   const cfgIcpMinRevenue = document.getElementById('cfgIcpMinRevenue');
   const cfgCrmWebhook = document.getElementById('cfgCrmWebhook');
@@ -229,6 +232,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnRevalidateWaTableText = document.getElementById('btnRevalidateWaTableText');
   const btnSyncCrmLead = document.getElementById('btnSyncCrmLead');
   const btnSyncCrmLeadText = document.getElementById('btnSyncCrmLeadText');
+  const btnNotifyCloserLead = document.getElementById('btnNotifyCloserLead');
+  const btnNotifyCloserLeadText = document.getElementById('btnNotifyCloserLeadText');
+  const btnToggleLeadAi = document.getElementById('btnToggleLeadAi');
+  const btnToggleLeadAiText = document.getElementById('btnToggleLeadAiText');
+  const modalAiPausedBadge = document.getElementById('modalAiPausedBadge');
 
   // Elementos do DOM - Login & Logout
   const loginOverlay = document.getElementById('loginOverlay');
@@ -1323,6 +1331,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (cfgAiQualificationRules && c.AI_QUALIFICATION_RULES !== undefined) cfgAiQualificationRules.value = c.AI_QUALIFICATION_RULES;
       if (c.OPENAI_API_KEY && cfgOpenAiKey) cfgOpenAiKey.value = c.OPENAI_API_KEY;
       if (c.SDR_NOTIFICATION_PHONE && cfgSdrPhone) cfgSdrPhone.value = c.SDR_NOTIFICATION_PHONE;
+      if (cfgCloserPhone) cfgCloserPhone.value = c.CLOSER_WHATSAPP_PHONE || '';
+      if (cfgCloserNotifyEnabled && c.CLOSER_NOTIFY_ENABLED !== undefined) cfgCloserNotifyEnabled.value = String(c.CLOSER_NOTIFY_ENABLED);
+      if (cfgWaAiAutoReply && c.WHATSAPP_AI_AUTOREPLY_ENABLED !== undefined) cfgWaAiAutoReply.value = String(c.WHATSAPP_AI_AUTOREPLY_ENABLED);
       if (c.CRM_WEBHOOK_URL && cfgCrmWebhook) cfgCrmWebhook.value = c.CRM_WEBHOOK_URL;
       if (cfgCrmApiKey && c.CRM_API_KEY) cfgCrmApiKey.value = c.CRM_API_KEY;
       if (cfgWaMinDelay && c.WHATSAPP_MIN_DELAY) cfgWaMinDelay.value = c.WHATSAPP_MIN_DELAY;
@@ -1384,6 +1395,9 @@ document.addEventListener('DOMContentLoaded', () => {
       AI_QUALIFICATION_RULES: cfgAiQualificationRules ? cfgAiQualificationRules.value.trim() : '',
       OPENAI_API_KEY: cfgOpenAiKey ? cfgOpenAiKey.value.trim() : '',
       SDR_NOTIFICATION_PHONE: cfgSdrPhone ? cfgSdrPhone.value.trim() : '',
+      CLOSER_WHATSAPP_PHONE: cfgCloserPhone ? cfgCloserPhone.value.trim() : '',
+      CLOSER_NOTIFY_ENABLED: cfgCloserNotifyEnabled ? cfgCloserNotifyEnabled.value : '0',
+      WHATSAPP_AI_AUTOREPLY_ENABLED: cfgWaAiAutoReply ? cfgWaAiAutoReply.value : '1',
       CRM_WEBHOOK_URL: cfgCrmWebhook ? cfgCrmWebhook.value.trim() : '',
       CRM_API_KEY: cfgCrmApiKey ? cfgCrmApiKey.value.trim() : '',
       CRM_DESTINATION_TOKEN: cfgCrmDestination ? cfgCrmDestination.value.trim() : '',
@@ -1848,12 +1862,37 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Modal do Lead
   let currentModalLeadId = null;
+  let currentModalLeadAiPaused = false;
+
+  function renderLeadAiState(isPaused) {
+    currentModalLeadAiPaused = Boolean(isPaused);
+    if (modalAiPausedBadge) {
+      if (currentModalLeadAiPaused) {
+        modalAiPausedBadge.textContent = 'IA Pausada (Humano)';
+        modalAiPausedBadge.className = 'status-pill';
+        modalAiPausedBadge.style.cssText = 'font-size: 11px; background: rgba(245,158,11,0.16); color: var(--amber); border-color: rgba(245,158,11,0.4);';
+      } else {
+        modalAiPausedBadge.textContent = 'IA Ativa';
+        modalAiPausedBadge.className = 'status-pill running';
+        modalAiPausedBadge.style.cssText = 'font-size: 11px;';
+      }
+    }
+    if (btnToggleLeadAiText) {
+      btnToggleLeadAiText.textContent = currentModalLeadAiPaused ? 'Retomar IA' : 'Pausar IA';
+    }
+  }
+
   async function openLeadModal(leadId) {
     currentModalLeadId = leadId;
     if (btnSyncCrmLead) {
       btnSyncCrmLead.disabled = false;
       if (btnSyncCrmLeadText) btnSyncCrmLeadText.textContent = 'Enviar Dossiê para o CRM';
     }
+    if (btnNotifyCloserLead) {
+      btnNotifyCloserLead.disabled = false;
+      if (btnNotifyCloserLeadText) btnNotifyCloserLeadText.textContent = 'Notificar Closer';
+    }
+    renderLeadAiState(false);
     leadModal.classList.remove('hidden');
     modalCompanyName.textContent = 'Carregando...';
     modalIdentifier.textContent = '';
@@ -1875,6 +1914,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       const lead = data.lead;
+      renderLeadAiState(Number(lead.ai_paused) === 1);
       modalCompanyName.textContent = lead.company_name || lead.name || 'Lead Cadastrado';
       modalIdentifier.textContent = lead.identifier || '';
       modalPhone.textContent = formatPhoneBR(lead.phone);
@@ -1951,6 +1991,59 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnSyncCrmLead) btnSyncCrmLead.disabled = false;
         if (btnSyncCrmLeadText) btnSyncCrmLeadText.textContent = 'Enviar Dossiê para o CRM';
       }, 3000);
+    }
+  });
+
+  // Ação manual: Disparar notificação específica para o Closer (ex.: Léo)
+  safeListen(btnNotifyCloserLead, 'click', async () => {
+    if (!currentModalLeadId) return;
+    if (btnNotifyCloserLead) btnNotifyCloserLead.disabled = true;
+    if (btnNotifyCloserLeadText) btnNotifyCloserLeadText.textContent = 'Notificando Closer...';
+
+    try {
+      const res = await fetch(`/api/dashboard/leads/${currentModalLeadId}/notify-closer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        alert(`Erro ao notificar Closer: ${data.error || 'Verifique se o WhatsApp está conectado e o número do Closer está salvo.'}`);
+        if (btnNotifyCloserLeadText) btnNotifyCloserLeadText.textContent = 'Erro ao Notificar';
+      } else {
+        if (btnNotifyCloserLeadText) btnNotifyCloserLeadText.textContent = 'Closer Notificado!';
+      }
+    } catch (err) {
+      alert(`Erro de conexão: ${err.message}`);
+      if (btnNotifyCloserLeadText) btnNotifyCloserLeadText.textContent = 'Falha de Conexão';
+    } finally {
+      setTimeout(() => {
+        if (btnNotifyCloserLead) btnNotifyCloserLead.disabled = false;
+        if (btnNotifyCloserLeadText) btnNotifyCloserLeadText.textContent = 'Notificar Closer';
+      }, 3000);
+    }
+  });
+
+  // Ação manual: Pausar ou retomar IA para o lead selecionado
+  safeListen(btnToggleLeadAi, 'click', async () => {
+    if (!currentModalLeadId) return;
+    if (btnToggleLeadAi) btnToggleLeadAi.disabled = true;
+    try {
+      const res = await fetch(`/api/dashboard/leads/${currentModalLeadId}/toggle-ai`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: !currentModalLeadAiPaused })
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.lead) {
+        renderLeadAiState(Number(data.lead.ai_paused) === 1);
+      } else {
+        alert(data.error || 'Não foi possível alterar estado da IA.');
+      }
+    } catch (err) {
+      alert(`Erro de conexão: ${err.message}`);
+    } finally {
+      if (btnToggleLeadAi) btnToggleLeadAi.disabled = false;
     }
   });
 

@@ -439,7 +439,10 @@
     <div class="modal-box">
       <div class="modal-head">
         <div class="modal-head-titles">
-          <h3 id="modalCompanyName" class="modal-title">Dossiê do Lead</h3>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h3 id="modalCompanyName" class="modal-title">Dossiê do Lead</h3>
+            <span id="modalAiPausedBadge" class="status-pill running" style="font-size: 11px;">IA Ativa</span>
+          </div>
           <span id="modalIdentifier" class="modal-tag font-mono">@identificador</span>
         </div>
         <button id="modalClose" class="modal-btn-close" type="button" aria-label="Fechar">
@@ -491,13 +494,21 @@
       </div>
 
       <div class="modal-foot">
-        <div style="display: flex; gap: 8px; width: 100%; justify-content: space-between; align-items: center;">
-          <button id="btnSyncCrmLead" class="btn btn-primary-gold btn-sm" type="button" style="display: inline-flex; align-items: center; gap: 6px;">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
-            </svg>
-            <span id="btnSyncCrmLeadText">Enviar Dossiê para o CRM</span>
-          </button>
+        <div style="display: flex; gap: 8px; width: 100%; justify-content: space-between; align-items: center; flex-wrap: wrap;">
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <button id="btnSyncCrmLead" class="btn btn-primary-gold btn-sm" type="button" style="display: inline-flex; align-items: center; gap: 6px;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
+              </svg>
+              <span id="btnSyncCrmLeadText">Enviar Dossiê para o CRM</span>
+            </button>
+            <button id="btnNotifyCloserLead" class="btn btn-emerald btn-sm" type="button" title="Disparar notificação específica no WhatsApp do Closer">
+              <span id="btnNotifyCloserLeadText">Notificar Closer</span>
+            </button>
+            <button id="btnToggleLeadAi" class="btn btn-secondary btn-sm" type="button" title="Pausar ou retomar atendimento automático da IA neste lead">
+              <span id="btnToggleLeadAiText">Pausar IA</span>
+            </button>
+          </div>
           <button id="modalBtnClose" class="btn btn-secondary btn-sm" type="button">Fechar Dossiê</button>
         </div>
       </div>
@@ -772,9 +783,33 @@
               </div>
 
               <div class="form-field">
-                <label for="cfgSdrPhone" class="form-label">WhatsApp do Vendedor (Alertas SDR)</label>
-                <input type="text" id="cfgSdrPhone" class="form-input font-mono" placeholder="5511999999999" autocomplete="new-password">
-                <span class="form-hint">Recebe os avisos instantâneos com o resumo da empresa qualificada.</span>
+                <label for="cfgSdrPhone" class="form-label">WhatsApp de Alertas SDR (Inicial)</label>
+                <input type="text" id="cfgSdrPhone" class="form-input font-mono" placeholder="5511913393797" autocomplete="new-password">
+                <span class="form-hint">Recebe os avisos automáticos com o resumo da empresa qualificada.</span>
+              </div>
+
+              <div class="form-field">
+                <label for="cfgCloserPhone" class="form-label">WhatsApp do Closer (Ex.: Léo)</label>
+                <input type="text" id="cfgCloserPhone" class="form-input font-mono" placeholder="5511992432882" autocomplete="new-password">
+                <span class="form-hint">Usado no botão manual "Notificar Closer" e no aviso automático se ativado.</span>
+              </div>
+
+              <div class="form-field">
+                <label for="cfgCloserNotifyEnabled" class="form-label">Aviso Automático ao Closer</label>
+                <select id="cfgCloserNotifyEnabled" class="form-input">
+                  <option value="0">Desligado (avisar só SDR; Closer via botão)</option>
+                  <option value="1">Ligado (avisar SDR e Closer ao qualificar)</option>
+                </select>
+                <span class="form-hint">Controle se o Closer recebe alerta automático junto ao SDR.</span>
+              </div>
+
+              <div class="form-field span-2">
+                <label for="cfgWaAiAutoReply" class="form-label">Auto-Resposta IA no WhatsApp (Baileys)</label>
+                <select id="cfgWaAiAutoReply" class="form-input">
+                  <option value="1">Ligada — só leads prospectados pelo sistema (pausa imediata se humano responder no celular)</option>
+                  <option value="0">Desligada (apenas disparo inicial; atendimento 100% humano)</option>
+                </select>
+                <span class="form-hint">Nunca responde contatos pessoais, grupos ou leads fora da prospecção do sistema.</span>
               </div>
             </div>
 
@@ -1203,6 +1238,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

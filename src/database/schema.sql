@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS leads (
     status TEXT DEFAULT 'new',           -- 'new', 'in_qualification', 'qualified', 'disqualified', 'converted', 'no_whatsapp', 'invalid'
     ai_summary TEXT,
     crm_synced INTEGER DEFAULT 0,        -- 1 se injetado no CRM com sucesso
+    ai_paused INTEGER NOT NULL DEFAULT 0,-- 1 se atendimento humano assumiu no celular (IA pausada)
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(user_id, identifier),
