@@ -294,6 +294,20 @@ export async function processQueuedAutoReply(userId, chipId, leadId) {
   }
 }
 
+export function isAutoGreetingMessage(text) {
+  const clean = String(text || '').trim();
+  if (!clean || clean.length > 320) return false;
+
+  const autoGreetingRegex = /(agradece\s+(o\s+|seu\s+)?contato|obrigad[oa]\s+por\s+entrar\s+em\s+contato|como\s+(podemos|posso)\s+(te\s+|lhe\s+)?ajudar|em\s+que\s+(posso|podemos)\s+ajudar|mensagem\s+autom[aá]tica|resposta\s+autom[aá]tica|hor[aá]rio\s+de\s+atendimento|no\s+momento\s+n[aã]o\s+estamos|retornaremos\s+em\s+breve|estamos\s+ausentes|aguarde\s+(um\s+momento|nosso\s+atendimento)|logo\s+(um\s+|noss[oa]\s+).*entrar[aá]\s+em\s+contato|seja\s+bem[- ]vind[oa])/i;
+  if (!autoGreetingRegex.test(clean)) return false;
+
+  // Se além da saudação vier uma pergunta humana real ou resposta direta, NÃO descarta
+  const humanIntentRegex = /(sim,\s*sou|pode\s+falar|pode\s+perguntar|qual\s+[eé]\s+(a\s+)?(d[uú]vida|pergunta)|quanto\s+custa|me\s+explica|tenho\s+interesse|fala\s+comigo|quem\s+fala)/i;
+  if (humanIntentRegex.test(clean)) return false;
+
+  return true;
+}
+
 export async function handleIncomingWhatsAppUpsert(userId, chipId, upsert, { debounceMs = 5000 } = {}) {
   const uid = Number(userId);
   const sid = Number(chipId);
@@ -337,6 +351,12 @@ export async function handleIncomingWhatsAppUpsert(userId, chipId, upsert, { deb
     // REGRA ESTRITA: só responde leads prospectados pelo sistema
     const lead = db.findLeadByPhone(uid, phone);
     if (!lead || !db.wasLeadProspected(lead, uid)) continue;
+
+    // Ignora saudações automáticas do WhatsApp Business (evita robô falando com robô)
+    if (isAutoGreetingMessage(text)) {
+      console.log(`⏭️ [WA Auto-Reply User #${uid}] Saudação automática ignorada para lead #${lead.id} (${phone}): "${text.slice(0, 70)}"`);
+      continue;
+    }
 
     if (Number(lead.ai_paused) === 1) continue;
     if (db.getSetting('whatsapp_ai_autoreply_enabled', '1', uid) === '0') continue;
@@ -545,9 +565,10 @@ export async function initNativeWhatsAppForSession(userId, sessionId = null, { f
         rt.qrRaw = null;
         rt.isInitializing = false;
 
-        // Se o chip já estava em uso ou recebeu 403/401/428 crítico de restrição/sessão revogada
-        if (statusCode === 403 || (wasConnectedBefore && (statusCode === 401 || statusCode === 428))) {
-          markSessionRestricted(uid, sid, `Desconexão crítica código ${statusCode}`);
+        // Apenas HTTP 403 (forbidden/ban real) marca o chip como RESTRITO.
+        // Código 428 no Baileys é connectionClosed (queda comum de rede/socket) e deve reconectar sozinho!
+        if (statusCode === 403) {
+          markSessionRestricted(uid, sid, `Restrição/Forbidden código 403`);
           return;
         }
 
@@ -565,15 +586,17 @@ export async function initNativeWhatsAppForSession(userId, sessionId = null, { f
         }
 
         if (shouldReconnect) {
-          if (rt.reconnectAttempts < 8) {
+          if (rt.reconnectAttempts < 12) {
             rt.reconnectAttempts++;
             clearRuntimeReconnectTimer(rt);
+            const delayMs = statusCode === DisconnectReason.restartRequired ? 1000 : (rt.reconnectAttempts <= 3 ? 3500 : 10000);
+            console.log(`🔄 [SessionPool] Reconectando chip ${rt.key} após código ${statusCode || 'desconhecido'} (tentativa ${rt.reconnectAttempts}/12 em ${delayMs / 1000}s)...`);
             rt.reconnectTimer = setTimeout(() => {
               rt.reconnectTimer = null;
               if (db.getWaSessionById(sid, uid)) {
                 initNativeWhatsAppForSession(uid, sid).catch(() => {});
               }
-            }, statusCode === DisconnectReason.restartRequired ? 1000 : 3500);
+            }, delayMs);
           }
         } else {
           try {
@@ -957,11 +980,10 @@ export async function sendNativeTextMessageForUser(userId, phone, text, sessionI
   } catch (error) {
     const statusCode = extractErrorStatusCode(error);
     const msg = String(error?.message || '');
+    // Só marca como restrição da Meta em 403 ou erro explícito de bloqueio/banimento (428 é queda normal de socket)
     const isRestriction =
-      statusCode === 401 ||
       statusCode === 403 ||
-      statusCode === 428 ||
-      /\b(401|403|428)\b/.test(msg);
+      /forbidden|banned|blocked|restric|restriç/i.test(msg);
 
     return {
       success: false,

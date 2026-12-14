@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS message_logs (
     lead_id INTEGER NOT NULL,
     sender_account TEXT NOT NULL,        -- Qual conta SENDER ou whatsapp_dispatcher realizou o envio
     message_content TEXT NOT NULL,
+    pitch_variant TEXT,                  -- Variante do teste A/B/C ('A', 'B', 'C'...)
     sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(lead_id) REFERENCES leads(id) ON DELETE CASCADE,
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE

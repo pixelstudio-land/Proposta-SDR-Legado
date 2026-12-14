@@ -66,17 +66,154 @@ export function isWithinDispatchSchedule({
   return parts.minutesOfDay >= startMin && parts.minutesOfDay < endMin;
 }
 
+const UPPER_KEEP_ACRONYMS = new Set([
+  'SP', 'RJ', 'MG', 'PR', 'SC', 'RS', 'ES', 'BA', 'GO', 'DF', 'PE', 'CE',
+  'MT', 'MS', 'PA', 'AM', 'RN', 'PB', 'AL', 'SE', 'PI', 'MA', 'TO', 'RO',
+  'AC', 'RR', 'AP', 'BR', 'CNC', 'B2B', 'LED', '3D', 'TV', 'PVC', 'MDF',
+  'ABC', 'BH', 'JF', 'VIP', 'IT', 'RH', 'TI', 'IA'
+]);
+
+const LOWER_PT_CONNECTORS = new Set([
+  'de', 'da', 'do', 'das', 'dos', 'e', 'em', 'na', 'no', 'nas', 'nos',
+  'com', 'para', 'por', 'a', 'o', 'as', 'os'
+]);
+
+function capitalizePtWord(word, isFirst) {
+  if (!word) return '';
+  if (word.includes('-')) {
+    return word.split('-').map((part, i) => capitalizePtWord(part, isFirst && i === 0)).join('-');
+  }
+  const cleanUpper = word.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9]/g, '').toUpperCase();
+  const cleanLower = word.toLowerCase();
+  if (UPPER_KEEP_ACRONYMS.has(cleanUpper)) return word.toUpperCase();
+  if (!isFirst && LOWER_PT_CONNECTORS.has(cleanLower)) return cleanLower;
+  const firstAlpha = word.search(/[A-Za-zÀ-ÖØ-öø-ÿ]/);
+  if (firstAlpha === -1) return word;
+  return (
+    word.slice(0, firstAlpha) +
+    word.charAt(firstAlpha).toUpperCase() +
+    word.slice(firstAlpha + 1).toLowerCase()
+  );
+}
+
+/**
+ * Limpa nomes vindos do Google Maps:
+ * - Remove sufixos de SEO após " - ", " | ", " – ", " — ", " : "
+ * - Remove razões sociais no fim (Ltda, ME, EPP, Eireli, S/A)
+ * - Converte CAIXA ALTA em Title Case natural em português
+ */
+export function cleanCompanyName(rawName) {
+  let clean = String(rawName || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return 'sua empresa';
+
+  const parts = clean.split(/\s+[-–—|:]\s+/);
+  if (parts[0] && parts[0].trim().length >= 3) {
+    clean = parts[0].trim();
+  }
+
+  clean = clean
+    .replace(/\s*,?\s*\b(LTDA\.?|ME|EPP|EIRELI|S\/A|S\.A\.|SA)\s*$/i, '')
+    .trim();
+
+  const lettersOnly = clean.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ]/g, '');
+  if (lettersOnly.length >= 4 && lettersOnly === lettersOnly.toUpperCase()) {
+    clean = clean
+      .split(/\s+/)
+      .map((w, idx) => capitalizePtWord(w, idx === 0))
+      .join(' ');
+  }
+
+  return clean || 'sua empresa';
+}
+
+/**
+ * Limpa o termo de nicho vindo da query de mineração:
+ * Ex.: "empresas de empresas de revestimentos em Campinas SP" -> "revestimentos"
+ */
+export function cleanNicheLabel(rawNiche) {
+  let clean = String(rawNiche || '').trim();
+  if (!clean) return 'seu segmento';
+
+  if (clean.includes(',')) clean = clean.split(',')[0].trim();
+  if (clean.includes('|')) clean = clean.split('|')[0].trim();
+  if (clean.includes(';')) clean = clean.split(';')[0].trim();
+
+  clean = clean.replace(/\s+/g, ' ').trim();
+
+  // Remove prefixos redundantes em loop ("empresas de empresas de ...")
+  const prefixRe = /^(?:empresas?|lojas?|cl[ií]nicas?|est[uú]dios?|studios?|escrit[oó]rios?|com[eé]rcios?|f[aá]bricas?|distribuidoras?|fornecedores?|prestadores?|servi[cç]os?|atendimento|ag[eê]ncias?)\s+(?:de|da|do|das|dos|para)\s+/i;
+  let prev = '';
+  while (clean !== prev && prefixRe.test(clean)) {
+    prev = clean;
+    clean = clean.replace(prefixRe, '').trim();
+  }
+
+  // Remove cidade/UF anexada no fim da query ("... em Campinas SP", "... em Barueri - SP")
+  clean = clean.replace(/\s+em\s+.+$/i, '').trim();
+  clean = clean.replace(/\s*[-–—]\s*[A-Za-z]{2}$/, '').trim();
+  clean = clean.replace(/\s+cidade\b.*$/i, '').trim();
+
+  return clean ? clean.toLowerCase() : 'seu segmento';
+}
+
+/**
+ * Limpa nome da cidade removendo sufixos de UF ("Campinas - SP" -> "Campinas")
+ */
+export function cleanCityName(rawCity) {
+  let clean = String(rawCity || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return 'sua região';
+
+  clean = clean
+    .replace(/\s*[-–—,/]\s*[A-Za-z]{2}\s*$/, '')
+    .replace(/\s+(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)$/, '')
+    .trim();
+
+  return clean || 'sua região';
+}
+
+/**
+ * Divide o template em variações A/B/C usando uma linha contendo apenas "---"
+ */
+export function parsePitchVariants(rawTemplate) {
+  const source = String(rawTemplate || '').trim();
+  if (!source) return [];
+
+  const chunks = source
+    .split(/^\s*---\s*$/m)
+    .map(c => c.trim())
+    .filter(Boolean);
+
+  return chunks.map((text, idx) => ({
+    label: idx < 26 ? String.fromCharCode(65 + idx) : `V${idx + 1}`,
+    text
+  }));
+}
+
+export function selectNextPitchVariant(rawTemplate, cursor = 0) {
+  const variants = parsePitchVariants(rawTemplate);
+  if (variants.length === 0) {
+    return { label: 'A', text: '', nextCursor: 0, total: 0 };
+  }
+  const parsedCursor = parseInt(cursor, 10);
+  const safeCursor = Number.isFinite(parsedCursor) && parsedCursor >= 0 ? parsedCursor : 0;
+  const idx = safeCursor % variants.length;
+  return {
+    label: variants[idx].label,
+    text: variants[idx].text,
+    nextCursor: (idx + 1) % variants.length,
+    total: variants.length
+  };
+}
+
 /**
  * Formata dinamicamente o template de disparo frio de WhatsApp substituindo todas as variáveis contextuais
  */
 export function formatTemplateMessage(template, lead) {
   if (!template) return '';
 
-  const company = lead.company_name || lead.name || 'sua empresa';
+  const company = cleanCompanyName(lead.company_name || lead.name || '');
   const name = lead.name || 'tudo bem';
-
-  let niche = lead.niche || 'seu segmento';
-  if (niche.includes(',')) niche = niche.split(',')[0].trim();
+  const niche = cleanNicheLabel(lead.niche || '');
 
   let address = '';
   let city = 'sua região';
@@ -96,16 +233,21 @@ export function formatTemplateMessage(template, lead) {
 
   if (address) {
     const matchUf = address.match(/(?:,\s*|\s+)([^,0-9\-\n]+?)\s*-\s*([A-Za-z]{2})\b/);
-    if (matchUf && matchUf[1] && matchUf[2]) {
-      city = `${matchUf[1].trim()} - ${matchUf[2].toUpperCase()}`;
+    if (matchUf && matchUf[1]) {
+      city = cleanCityName(matchUf[1]);
     } else {
       const cepMatch = address.match(/(?:,\s*|\s+)([^,0-9]+?)(?:,\s*|\s+)\d{5}-\d{3}/);
       if (cepMatch && cepMatch[1]) {
-        city = cepMatch[1].trim();
+        city = cleanCityName(cepMatch[1]);
       }
     }
-  } else if (lead.niche && lead.niche.includes('cidade')) {
-    city = lead.niche.split('cidade')[1].trim();
+  } else if (lead.niche) {
+    const matchEm = String(lead.niche).match(/\bem\s+([^,|;]+)$/i);
+    if (matchEm && matchEm[1]) {
+      city = cleanCityName(matchEm[1]);
+    } else if (String(lead.niche).includes('cidade')) {
+      city = cleanCityName(String(lead.niche).split('cidade')[1]);
+    }
   }
 
   const brHour = getBrasiliaTimeParts().hour;
@@ -232,6 +374,50 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
     }
   }
 
+  getVariantStats() {
+    try {
+      const rows = db.db.prepare(`
+        SELECT
+          ml.pitch_variant AS variant,
+          COUNT(DISTINCT ml.lead_id) AS sent,
+          COUNT(DISTINCT CASE
+            WHEN EXISTS (
+              SELECT 1 FROM conversation_history ch
+              WHERE ch.user_id = ml.user_id
+                AND ch.lead_id = ml.lead_id
+                AND ch.role = 'user'
+            ) THEN ml.lead_id
+          END) AS replied,
+          COUNT(DISTINCT CASE
+            WHEN l.status = 'qualified' THEN ml.lead_id
+          END) AS qualified
+        FROM message_logs ml
+        LEFT JOIN leads l ON l.id = ml.lead_id AND l.user_id = ml.user_id
+        WHERE ml.user_id = ?
+          AND ml.sender_account = 'whatsapp_dispatcher'
+          AND ml.pitch_variant IS NOT NULL
+          AND trim(ml.pitch_variant) != ''
+        GROUP BY ml.pitch_variant
+        ORDER BY ml.pitch_variant ASC
+      `).all(this.userId);
+
+      return rows.map(r => {
+        const sent = Number(r.sent) || 0;
+        const replied = Number(r.replied) || 0;
+        const qualified = Number(r.qualified) || 0;
+        return {
+          variant: r.variant,
+          sent,
+          replied,
+          qualified,
+          replyRate: sent > 0 ? Math.round((replied / sent) * 100) : 0
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
   getStatus() {
     this.syncSettingsFromDb();
     const sentToday = this.getSentTodayCount();
@@ -261,6 +447,7 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
       currentLead: this.currentLead,
       lastError: this.lastError,
       pitchTemplate: this.pitchTemplate,
+      variantStats: this.getVariantStats(),
       autoMineEnabled: db.getSetting('whatsapp_auto_mine_enabled', '0', this.userId) === '1',
       autoMineLastDate: db.getSetting('whatsapp_auto_mine_last_date', '', this.userId) || ''
     };
@@ -418,8 +605,10 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
       phone: lead.phone
     };
 
-    const company = lead.company_name || lead.name || 'sua empresa';
-    const messageText = formatTemplateMessage(this.pitchTemplate, lead);
+    const company = cleanCompanyName(lead.company_name || lead.name || '');
+    const currentVariantCursor = parseInt(db.getSetting('whatsapp_pitch_variant_cursor', '0', this.userId) || '0', 10) || 0;
+    const chosenVariant = selectNextPitchVariant(this.pitchTemplate, currentVariantCursor);
+    const messageText = formatTemplateMessage(chosenVariant.text || this.pitchTemplate, lead);
 
     // Rotação Round-Robin: Lead 1 -> Chip A, Lead 2 -> Chip B...
     const startIdx = this.roundRobinCursor % activeChips.length;
@@ -442,18 +631,20 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
           this.lastError = null;
           this.lastChipUsed = { id: chip.id, name: chip.session_name };
 
-          db.logSentMessage(lead.id, 'whatsapp_dispatcher', messageText, this.userId);
+          db.setSetting('whatsapp_pitch_variant_cursor', String(chosenVariant.nextCursor), this.userId);
+          db.logSentMessage(lead.id, 'whatsapp_dispatcher', messageText, this.userId, chosenVariant.label);
           db.addConversationMessage(lead.id, 'assistant', messageText, this.userId);
           db.updateLead(lead.id, { status: 'in_qualification' }, this.userId);
 
-          console.log(`✅ [WhatsApp Dispatcher User #${this.userId}] Enviado para ${company} via Chip #${chip.id} (${chip.session_name}) [${sentToday + 1}/${this.dailyLimit} hoje]`);
+          console.log(`✅ [WhatsApp Dispatcher User #${this.userId}] Enviado [Var ${chosenVariant.label}] para ${company} via Chip #${chip.id} (${chip.session_name}) [${sentToday + 1}/${this.dailyLimit} hoje]`);
           delivered = true;
           break;
         }
 
+        // Apenas HTTP 403 / restrição real da Meta isola o chip (428 no Baileys é queda normal de socket)
         const isMetaRestriction =
-          sendResult.isRestriction ||
-          [401, 403, 428].includes(Number(sendResult.statusCode));
+          Boolean(sendResult.isRestriction) ||
+          Number(sendResult.statusCode) === 403;
 
         if (isMetaRestriction) {
           markSessionRestricted(
@@ -469,8 +660,8 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
       } catch (err) {
         const errCode = Number(err?.output?.statusCode || err?.statusCode || 0);
         const isMetaRestriction =
-          [401, 403, 428].includes(errCode) ||
-          /\b(401|403|428)\b/.test(String(err.message || ''));
+          errCode === 403 ||
+          /\b403\b/.test(String(err.message || ''));
 
         if (isMetaRestriction) {
           markSessionRestricted(this.userId, chip.id, err.message);
@@ -536,6 +727,11 @@ export default {
   stopDispatcherForUser,
   resumeEnabledDispatchers,
   formatTemplateMessage,
+  cleanCompanyName,
+  cleanNicheLabel,
+  cleanCityName,
+  parsePitchVariants,
+  selectNextPitchVariant,
   getBrasiliaTimeParts,
   isWithinDispatchSchedule
 };

@@ -328,6 +328,11 @@ class AppDatabase {
         this.db.exec('ALTER TABLE leads ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0;');
       }
 
+      // G.1 Garante coluna pitch_variant em message_logs (para teste A/B/C de mensagens)
+      if (this.tableExists('message_logs') && !this.hasColumn('message_logs', 'pitch_variant')) {
+        this.db.exec('ALTER TABLE message_logs ADD COLUMN pitch_variant TEXT;');
+      }
+
       // H. Garante UPDATE explícito vinculando quaisquer registros órfãos ao admin inicial
       const tablesToBackfill = ['leads', 'app_settings', 'instagram_accounts', 'conversation_history', 'message_logs', 'blacklist', 'wa_sessions'];
       for (const tbl of tablesToBackfill) {
@@ -461,8 +466,8 @@ class AppDatabase {
     `);
 
     this.stmtLogMessage = this.db.prepare(`
-      INSERT INTO message_logs (user_id, lead_id, sender_account, message_content)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO message_logs (user_id, lead_id, sender_account, message_content, pitch_variant)
+      VALUES (?, ?, ?, ?, ?)
     `);
 
     this.stmtCountDailySent = this.db.prepare(`
@@ -902,9 +907,9 @@ class AppDatabase {
     return this.stmtGetHistory.all(Number(leadId), uid, Number(limit));
   }
 
-  logSentMessage(leadId, senderAccount, messageContent, userId) {
+  logSentMessage(leadId, senderAccount, messageContent, userId, pitchVariant = null) {
     const uid = this.requireUserId(userId);
-    const result = this.stmtLogMessage.run(uid, Number(leadId), senderAccount, String(messageContent));
+    const result = this.stmtLogMessage.run(uid, Number(leadId), senderAccount, String(messageContent), pitchVariant || null);
     return Number(result.lastInsertRowid);
   }
 

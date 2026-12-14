@@ -223,6 +223,8 @@
             </div>
           </div>
 
+          <div id="waDispatcherVariantsStrip" style="display: none; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; font-size: 11px;"></div>
+
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
             <button id="btnToggleWaDispatcher" type="button" class="btn btn-secondary btn-sm" style="flex: 1; min-width: 170px;">
               <svg id="waDispatcherIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -860,7 +862,7 @@
               <div class="form-field span-2">
                 <label for="cfgWaPitchTemplate" class="form-label">Mensagem Inicial — Disparo Frio WhatsApp (Google Maps)</label>
                 <textarea id="cfgWaPitchTemplate" class="form-input" rows="4" style="resize: vertical; font-size: 13px; line-height: 1.5; font-family: inherit;"></textarea>
-                <span class="form-hint">Variáveis disponíveis: <code>{empresa}</code>, <code>{cidade}</code>, <code>{nicho}</code>, <code>{nota}</code>, <code>{avaliacoes}</code> e <code>{saudacao}</code> (Bom dia/Boa tarde/Boa noite).</span>
+                <span class="form-hint">Variáveis disponíveis: <code>{empresa}</code>, <code>{cidade}</code>, <code>{nicho}</code>, <code>{nota}</code>, <code>{avaliacoes}</code> e <code>{saudacao}</code> (Bom dia/Boa tarde/Boa noite). Separe variações com <code>---</code> em uma linha própria para teste A/B/C automático.</span>
               </div>
 
               <div class="form-field span-2">
@@ -1283,6 +1285,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

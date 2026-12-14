@@ -285,6 +285,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const waDispatcherStatusBadge = document.getElementById('waDispatcherStatusBadge');
   const waDispatcherPendingCount = document.getElementById('waDispatcherPendingCount');
   const waDispatcherSentToday = document.getElementById('waDispatcherSentToday');
+  const waDispatcherVariantsStrip = document.getElementById('waDispatcherVariantsStrip');
   const btnToggleWaDispatcher = document.getElementById('btnToggleWaDispatcher');
   const waDispatcherIcon = document.getElementById('waDispatcherIcon');
   const waDispatcherBtnText = document.getElementById('waDispatcherBtnText');
@@ -2538,6 +2539,24 @@ document.addEventListener('DOMContentLoaded', () => {
         const minLabel = (s.minDelaySeconds >= 60 && s.minDelaySeconds % 60 === 0) ? `${s.minDelaySeconds / 60}m` : `${s.minDelaySeconds}s`;
         const maxLabel = (s.maxDelaySeconds >= 60 && s.maxDelaySeconds % 60 === 0) ? `${s.maxDelaySeconds / 60}m` : `${s.maxDelaySeconds}s`;
         waDispatcherIntervalDisplay.textContent = `${s.scheduleStart || '09:00'}–${s.scheduleEnd || '18:00'} • ${minLabel}–${maxLabel}`;
+      }
+
+      if (waDispatcherVariantsStrip) {
+        if (Array.isArray(s.variantStats) && s.variantStats.length > 0) {
+          waDispatcherVariantsStrip.style.display = 'flex';
+          waDispatcherVariantsStrip.innerHTML = s.variantStats.map(v => {
+            const label = escapeHtml(String(v.variant || 'A'));
+            const sent = Number(v.sent) || 0;
+            const replied = Number(v.replied) || 0;
+            const rate = Number(v.replyRate) || 0;
+            const qual = Number(v.qualified) || 0;
+            const qualPart = qual > 0 ? ` • ${qual} qual` : '';
+            return `<span class="font-mono" style="background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.22); color: var(--text-secondary); padding: 2px 8px; border-radius: 999px;">${label}: ${sent} env / ${replied} resp (${rate}%)${qualPart}</span>`;
+          }).join('');
+        } else {
+          waDispatcherVariantsStrip.style.display = 'none';
+          waDispatcherVariantsStrip.innerHTML = '';
+        }
       }
 
       if (s.isRunning) {
