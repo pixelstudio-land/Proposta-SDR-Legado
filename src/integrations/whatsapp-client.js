@@ -233,6 +233,14 @@ export async function processQueuedAutoReply(userId, chipId, leadId) {
   if (!db.wasLeadProspected(freshLeadBeforeAi, uid)) return;
   if (db.getSetting('whatsapp_ai_autoreply_enabled', '1', uid) === '0') return;
 
+  // Trava anti-loop definitiva (mensagem repetida / rajada / teto de turnos)
+  const loopCheck = detectAntiLoopCondition(uid, freshLeadBeforeAi.id, combinedText);
+  if (loopCheck.blocked) {
+    db.setLeadAiPaused(freshLeadBeforeAi.id, true, uid);
+    console.warn(`🛑 [WA Auto-Reply User #${uid}] Trava anti-loop (${loopCheck.reason}) acionada no lead #${freshLeadBeforeAi.id} — IA pausada automaticamente.`);
+    return;
+  }
+
   try {
     const [
       { default: openaiClient },
@@ -296,9 +304,9 @@ export async function processQueuedAutoReply(userId, chipId, leadId) {
 
 export function isAutoGreetingMessage(text) {
   const clean = String(text || '').trim();
-  if (!clean || clean.length > 320) return false;
+  if (!clean || clean.length > 420) return false;
 
-  const autoGreetingRegex = /(agradece\s+(o\s+|seu\s+)?contato|obrigad[oa]\s+por\s+entrar\s+em\s+contato|como\s+(podemos|posso)\s+(te\s+|lhe\s+)?ajudar|em\s+que\s+(posso|podemos)\s+ajudar|mensagem\s+autom[aá]tica|resposta\s+autom[aá]tica|hor[aá]rio\s+de\s+atendimento|no\s+momento\s+n[aã]o\s+estamos|retornaremos\s+em\s+breve|estamos\s+ausentes|aguarde\s+(um\s+momento|nosso\s+atendimento)|logo\s+(um\s+|noss[oa]\s+).*entrar[aá]\s+em\s+contato|seja\s+bem[- ]vind[oa])/i;
+  const autoGreetingRegex = /(agrade[cç][eo]\s+(o\s+|seu\s+)?contato|obrigad[oa]\s+por\s+entrar\s+em\s+contato|como\s+(podemos|posso)\s+(te\s+|lhe\s+)?ajudar|em\s+que\s+(posso|podemos)\s+ajudar|mensagem\s+autom[aá]tica|resposta\s+autom[aá]tica|atendimento\s+autom[aá]tic[oa]|hor[aá]rio\s+de\s+atendimento|no\s+momento\s+n[aã]o\s+estamos|retornaremos\s+em\s+breve|estamos\s+ausentes|aguarde\s+(um\s+momento|nosso\s+atendimento)|logo\s+(um\s+|noss[oa]\s+).*entrar[aá]\s+em\s+contato|seja\s+(?:muito\s+)?bem[- ]vind[oa](?:\s*\(\s*a\s*\))?|(?:vou|vamos)\s+te\s+fazer\s+algumas\s+pergunt(?:as|inhas))/i;
   if (!autoGreetingRegex.test(clean)) return false;
 
   // Se além da saudação vier uma pergunta humana real ou resposta direta, NÃO descarta
@@ -306,6 +314,97 @@ export function isAutoGreetingMessage(text) {
   if (humanIntentRegex.test(clean)) return false;
 
   return true;
+}
+
+export function isAutomatedBotMenu(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return false;
+
+  // 1. Emojis de etapa numerada (1️⃣, 2️⃣, 3️⃣...) usados em fluxos de chatbot
+  if (/[0-9]\uFE0F?\u20E3/.test(clean)) {
+    return true;
+  }
+
+  // 2. Comandos clássicos de URA/chatbot no WhatsApp
+  const botMenuRegex = /(\b(digite|responda|envie)\s+(apenas\s+)?(o\s+n[uú]mero\s+|com\s+)?\*?[0-9]\*?\b|escolha\s+uma\s+op[cç][aã]o|selecione\s+uma\s+op[cç][aã]o|menu\s+principal|para\s+falar\s+com\s+(um\s+)?atendente|encerrar\s+(o\s+)?atendimento|protocolo\s+de\s+atendimento)/i;
+  if (botMenuRegex.test(clean)) {
+    return true;
+  }
+
+  // 3. Duas ou mais linhas com opções numeradas (*1* - Casa / *2* - Apartamento)
+  const lines = clean.split(/\r?\n/);
+  let numberedOptions = 0;
+  for (const line of lines) {
+    if (/^\s*\*?[1-9]\*?\s*[-–—.)\]]\s+\S+/.test(line)) {
+      numberedOptions++;
+      if (numberedOptions >= 2) return true;
+    }
+  }
+
+  return false;
+}
+
+function normalizeLoopCompare(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .trim();
+}
+
+export function detectAntiLoopCondition(userId, leadId, incomingText, {
+  maxRecentReplies10m = 6,
+  maxTotalAssistantTurns = 15
+} = {}) {
+  try {
+    const uid = Number(userId);
+    const lid = Number(leadId);
+    const normIncoming = normalizeLoopCompare(incomingText);
+
+    // 1. Mensagem repetida do contato (ex.: menu/bot travado na mesma pergunta)
+    if (normIncoming.length >= 12) {
+      const recentUserRows = db.db.prepare(`
+        SELECT content
+        FROM conversation_history
+        WHERE user_id = ? AND lead_id = ? AND role = 'user'
+        ORDER BY id DESC
+        LIMIT 4
+      `).all(uid, lid);
+
+      for (const row of recentUserRows) {
+        if (normalizeLoopCompare(row.content) === normIncoming) {
+          return { blocked: true, reason: 'repeated_user_message' };
+        }
+      }
+    }
+
+    // 2. Rajada de respostas automáticas em 10 minutos
+    const recentAssistantCount = db.db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM conversation_history
+      WHERE user_id = ? AND lead_id = ? AND role = 'assistant'
+        AND created_at >= datetime('now', '-10 minutes')
+    `).get(uid, lid)?.count || 0;
+
+    if (Number(recentAssistantCount) >= maxRecentReplies10m) {
+      return { blocked: true, reason: 'burst_rate_limit' };
+    }
+
+    // 3. Teto total de turnos da IA para o mesmo lead (acima disso passa para humano)
+    const totalAssistantCount = db.db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM conversation_history
+      WHERE user_id = ? AND lead_id = ? AND role = 'assistant'
+    `).get(uid, lid)?.count || 0;
+
+    if (Number(totalAssistantCount) >= maxTotalAssistantTurns) {
+      return { blocked: true, reason: 'max_total_turns' };
+    }
+
+    return { blocked: false, reason: null };
+  } catch {
+    return { blocked: false, reason: null };
+  }
 }
 
 export async function handleIncomingWhatsAppUpsert(userId, chipId, upsert, { debounceMs = 5000 } = {}) {
@@ -355,6 +454,14 @@ export async function handleIncomingWhatsAppUpsert(userId, chipId, upsert, { deb
     // Ignora saudações automáticas do WhatsApp Business (evita robô falando com robô)
     if (isAutoGreetingMessage(text)) {
       console.log(`⏭️ [WA Auto-Reply User #${uid}] Saudação automática ignorada para lead #${lead.id} (${phone}): "${text.slice(0, 70)}"`);
+      continue;
+    }
+
+    // Detecta menu/fluxo de chatbot (ex.: 1️⃣, *1* - Casa / *2* - Apartamento) e pausa a IA na hora
+    if (isAutomatedBotMenu(text)) {
+      cancelPendingAutoReply(uid, lead.id);
+      db.setLeadAiPaused(lead.id, true, uid);
+      console.warn(`🛑 [WA Auto-Reply User #${uid}] Menu/bot automático detectado no lead #${lead.id} (${phone}) — IA pausada automaticamente: "${text.slice(0, 70)}"`);
       continue;
     }
 

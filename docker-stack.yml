@@ -2,7 +2,7 @@ version: "3.8"
 
 services:
   app:
-    image: sdr-legado:v12
+    image: sdr-legado:v13
     environment:
       - PORT=3000
       - NODE_ENV=production
