@@ -923,6 +923,14 @@
                 <input type="number" id="cfgWaAutoMineLimit" class="form-input font-mono" value="25" min="5" max="100">
               </div>
               <div class="form-field span-2">
+                <label for="cfgWaOnlyWithoutWebsite" class="form-label">Filtro de Site Próprio (Fila de Disparo)</label>
+                <select id="cfgWaOnlyWithoutWebsite" class="form-input">
+                  <option value="0">Todos os leads com WhatsApp ativo (padrão)</option>
+                  <option value="1">Somente sem site próprio (aceita Instagram, Facebook, Google, Booking, Guia de Motéis)</option>
+                </select>
+                <span class="form-hint">Pula automaticamente empresas que já possuem domínio próprio cadastrado no Google Maps.</span>
+              </div>
+              <div class="form-field span-2">
                 <label for="cfgWaAutoMineQueries" class="form-label">Lista Rotativa de Nichos/Cidades (1 por linha)</label>
                 <textarea id="cfgWaAutoMineQueries" class="form-input" rows="4" style="resize: vertical; font-size: 13px; line-height: 1.5; font-family: inherit;" placeholder="Ex:&#10;empresas de revestimentos em Campinas SP&#10;móveis planejados em Ribeirão Preto SP"></textarea>
                 <span class="form-hint">A cada dia útil o robô minera a próxima linha automaticamente (10 min antes do início dos disparos).</span>
@@ -1285,6 +1293,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=12"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>

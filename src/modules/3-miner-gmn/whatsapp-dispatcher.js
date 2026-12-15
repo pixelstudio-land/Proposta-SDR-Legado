@@ -66,6 +66,69 @@ export function isWithinDispatchSchedule({
   return parts.minutesOfDay >= startMin && parts.minutesOfDay < endMin;
 }
 
+const NON_OWN_SITE_DOMAINS = [
+  'instagram.com', 'instagr.am', 'facebook.com', 'fb.com', 'fb.me',
+  'tiktok.com', 'youtube.com', 'youtu.be', 'twitter.com', 'x.com',
+  'linkedin.com', 'threads.net', 'pinterest.com',
+  'wa.me', 'whatsapp.com', 'api.whatsapp.com', 'chat.whatsapp.com',
+  'linktr.ee', 'beacons.ai', 'bio.site', 'campsite.bio', 'linklist.bio',
+  'taplink.cc', 'bento.me', 'allmylinks.com', 'heylink.me',
+  'booking.com', 'hoteis.com', 'hotels.com', 'expedia.com', 'expedia.com.br',
+  'tripadvisor.com', 'tripadvisor.com.br', 'trivago.com', 'trivago.com.br',
+  'airbnb.com', 'airbnb.com.br', 'agoda.com', 'decolar.com', 'decolar.com.br',
+  'guiademoteis.com.br', 'guiademoteis.com', 'moteis.com.br', 'motel.com.br',
+  'hoteisbrasil.com.br', 'ferias.tur.br', 'melhoresdestinos.com.br',
+  'kayak.com.br', 'kayak.com', 'hurb.com', 'omio.com',
+  'google.com', 'google.com.br', 'g.page', 'goo.gl', 'maps.app.goo.gl',
+  'sites.google.com', 'business.site', 'negocio.site'
+];
+
+export function extractWebsiteFromSummary(aiSummary) {
+  const raw = String(aiSummary || '');
+  const match = raw.match(/(?:^|\|)\s*Site:\s*([^|]+)/i);
+  if (!match || !match[1]) return '';
+  return match[1].trim();
+}
+
+/**
+ * Retorna true somente se o lead possui domínio próprio real.
+ * Instagram, Facebook, Linktree, WhatsApp, Google, Booking, Guia de Motéis etc. contam como "sem site próprio".
+ */
+export function hasOwnWebsite(aiSummary = '', rawWebsite = '') {
+  let candidate = String(rawWebsite || extractWebsiteFromSummary(aiSummary) || '').trim();
+  if (!candidate) return false;
+  if (/^(sem\s+site|n[aã]o\s+informado|n\/a|none|null|-)$/i.test(candidate)) return false;
+
+  if (!/^https?:\/\//i.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return false;
+  }
+
+  // Desembrulha redirecionamentos do Google Maps (/url?q=...)
+  let host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  if ((host === 'google.com' || host === 'google.com.br') && parsed.pathname === '/url') {
+    const q = parsed.searchParams.get('q') || parsed.searchParams.get('url');
+    if (q) return hasOwnWebsite('', q);
+    return false;
+  }
+
+  if (!host || !host.includes('.')) return false;
+
+  for (const domain of NON_OWN_SITE_DOMAINS) {
+    if (host === domain || host.endsWith(`.${domain}`)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 const UPPER_KEEP_ACRONYMS = new Set([
   'SP', 'RJ', 'MG', 'PR', 'SC', 'RS', 'ES', 'BA', 'GO', 'DF', 'PE', 'CE',
   'MT', 'MS', 'PA', 'AM', 'RN', 'PB', 'AL', 'SE', 'PI', 'MA', 'TO', 'RO',
@@ -311,6 +374,7 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
     this.scheduleStart = savedStart || '09:00';
     this.scheduleEnd = savedEnd || '18:00';
     this.scheduleDays = savedDays || '1,2,3,4,5';
+    this.onlyWithoutWebsite = db.getSetting('whatsapp_only_without_website', '0', this.userId) === '1';
     this.pitchTemplate = savedTemplate || this.defaultTemplate;
   }
 
@@ -329,37 +393,16 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
     }
   }
 
-  getPendingLeadsCount() {
+  getPendingLeads() {
     try {
-      const row = db.db.prepare(`
-        SELECT COUNT(*) as count
-        FROM leads
-        WHERE user_id = ?
-          AND is_whatsapp_active = 1
-          AND phone IS NOT NULL
-          AND length(phone) >= 10
-          AND id NOT IN (
-            SELECT DISTINCT lead_id
-            FROM message_logs
-            WHERE user_id = ?
-              AND sender_account = 'whatsapp_dispatcher'
-          )
-      `).get(this.userId, this.userId);
-      return row ? Number(row.count) : 0;
-    } catch {
-      return 0;
-    }
-  }
-
-  getNextPendingLead() {
-    try {
-      return db.db.prepare(`
+      const rows = db.db.prepare(`
         SELECT *
         FROM leads
         WHERE user_id = ?
           AND is_whatsapp_active = 1
           AND phone IS NOT NULL
           AND length(phone) >= 10
+          AND (status IS NULL OR status != 'disqualified')
           AND id NOT IN (
             SELECT DISTINCT lead_id
             FROM message_logs
@@ -367,11 +410,21 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
               AND sender_account = 'whatsapp_dispatcher'
           )
         ORDER BY id ASC
-        LIMIT 1
-      `).get(this.userId, this.userId) || null;
+      `).all(this.userId, this.userId);
+
+      if (!this.onlyWithoutWebsite) return rows;
+      return rows.filter(row => !hasOwnWebsite(row.ai_summary));
     } catch {
-      return null;
+      return [];
     }
+  }
+
+  getPendingLeadsCount() {
+    return this.getPendingLeads().length;
+  }
+
+  getNextPendingLead() {
+    return this.getPendingLeads()[0] || null;
   }
 
   getVariantStats() {
@@ -447,6 +500,7 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
       currentLead: this.currentLead,
       lastError: this.lastError,
       pitchTemplate: this.pitchTemplate,
+      onlyWithoutWebsite: this.onlyWithoutWebsite,
       variantStats: this.getVariantStats(),
       autoMineEnabled: db.getSetting('whatsapp_auto_mine_enabled', '0', this.userId) === '1',
       autoMineLastDate: db.getSetting('whatsapp_auto_mine_last_date', '', this.userId) || ''
@@ -460,6 +514,7 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
     scheduleStart,
     scheduleEnd,
     scheduleDays,
+    onlyWithoutWebsite,
     pitchTemplate
   } = {}) {
     this.syncSettingsFromDb();
@@ -486,6 +541,11 @@ Faz sentido eu te mostrar rapidinho como funciona?`;
     if (scheduleDays !== undefined && String(scheduleDays).trim() !== '') {
       this.scheduleDays = parseScheduleDays(scheduleDays).sort().join(',');
       db.setSetting('whatsapp_schedule_days', this.scheduleDays, this.userId);
+    }
+    if (onlyWithoutWebsite !== undefined) {
+      const enabled = String(onlyWithoutWebsite) === '1' || onlyWithoutWebsite === true;
+      this.onlyWithoutWebsite = enabled;
+      db.setSetting('whatsapp_only_without_website', enabled ? '1' : '0', this.userId);
     }
     if (pitchTemplate && typeof pitchTemplate === 'string') {
       this.pitchTemplate = pitchTemplate;
@@ -727,6 +787,8 @@ export default {
   stopDispatcherForUser,
   resumeEnabledDispatchers,
   formatTemplateMessage,
+  extractWebsiteFromSummary,
+  hasOwnWebsite,
   cleanCompanyName,
   cleanNicheLabel,
   cleanCityName,

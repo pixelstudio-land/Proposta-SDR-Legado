@@ -1140,6 +1140,7 @@ app.get('/api/dashboard/config', (req, res) => {
     const currentAutoMineEnabled = db.getSetting('whatsapp_auto_mine_enabled', '0', uid) === '1' ? '1' : '0';
     const currentAutoMineLimit = Number(db.getSetting('whatsapp_auto_mine_limit', null, uid)) || 25;
     const currentAutoMineQueries = db.getSetting('whatsapp_auto_mine_queries', '', uid) || '';
+    const currentOnlyWithoutWebsite = db.getSetting('whatsapp_only_without_website', '0', uid) === '1' ? '1' : '0';
     const sdrPhone = db.getSetting('sdr_notification_phone', null, uid) || (isRootAgency ? process.env.SDR_NOTIFICATION_PHONE || '' : '');
     const closerPhone = db.getSetting('closer_whatsapp_phone', null, uid) || '';
     const closerNotifyEnabled = db.getSetting('closer_notify_enabled', '0', uid) === '1' ? '1' : '0';
@@ -1191,6 +1192,7 @@ app.get('/api/dashboard/config', (req, res) => {
         WHATSAPP_AUTO_MINE_ENABLED: currentAutoMineEnabled,
         WHATSAPP_AUTO_MINE_LIMIT: currentAutoMineLimit,
         WHATSAPP_AUTO_MINE_QUERIES: currentAutoMineQueries,
+        WHATSAPP_ONLY_WITHOUT_WEBSITE: currentOnlyWithoutWebsite,
         OFFICIAL_INSTAGRAM_USER: officialUser,
         OFFICIAL_AI_ENABLED: officialAiActive,
         OFFICIAL_ICP_CRITERIA: officialIcpCriteria,
@@ -1237,6 +1239,7 @@ app.post('/api/dashboard/config', (req, res) => {
       WHATSAPP_AUTO_MINE_ENABLED,
       WHATSAPP_AUTO_MINE_LIMIT,
       WHATSAPP_AUTO_MINE_QUERIES,
+      WHATSAPP_ONLY_WITHOUT_WEBSITE,
       OFFICIAL_INSTAGRAM_USER,
       OFFICIAL_AI_ENABLED,
       OFFICIAL_ICP_CRITERIA
@@ -1328,6 +1331,9 @@ app.post('/api/dashboard/config', (req, res) => {
     if (WHATSAPP_AUTO_MINE_QUERIES !== undefined) {
       db.setSetting('whatsapp_auto_mine_queries', String(WHATSAPP_AUTO_MINE_QUERIES).trim(), uid);
     }
+    if (WHATSAPP_ONLY_WITHOUT_WEBSITE !== undefined) {
+      db.setSetting('whatsapp_only_without_website', String(WHATSAPP_ONLY_WITHOUT_WEBSITE) === '1' || WHATSAPP_ONLY_WITHOUT_WEBSITE === true ? '1' : '0', uid);
+    }
     if (OFFICIAL_INSTAGRAM_USER !== undefined) {
       db.setSetting('official_instagram_user', String(OFFICIAL_INSTAGRAM_USER).replace(/^@/, '').trim(), uid);
     }
@@ -1345,6 +1351,7 @@ app.post('/api/dashboard/config', (req, res) => {
       scheduleStart: WHATSAPP_SCHEDULE_START,
       scheduleEnd: WHATSAPP_SCHEDULE_END,
       scheduleDays: WHATSAPP_SCHEDULE_DAYS,
+      onlyWithoutWebsite: WHATSAPP_ONLY_WITHOUT_WEBSITE,
       pitchTemplate: activeColdPitch
     });
 

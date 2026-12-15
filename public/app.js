@@ -220,6 +220,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const cfgWaDailyLimit = document.getElementById('cfgWaDailyLimit');
   const cfgWaAutoMineEnabled = document.getElementById('cfgWaAutoMineEnabled');
   const cfgWaAutoMineLimit = document.getElementById('cfgWaAutoMineLimit');
+  const cfgWaOnlyWithoutWebsite = document.getElementById('cfgWaOnlyWithoutWebsite');
   const cfgWaAutoMineQueries = document.getElementById('cfgWaAutoMineQueries');
   const waDispatcherIntervalDisplay = document.getElementById('waDispatcherIntervalDisplay');
   const cfgWaPitchTemplate = document.getElementById('cfgWaPitchTemplate');
@@ -1353,6 +1354,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (cfgWaDailyLimit && c.WHATSAPP_DAILY_LIMIT) cfgWaDailyLimit.value = c.WHATSAPP_DAILY_LIMIT;
       if (cfgWaAutoMineEnabled && c.WHATSAPP_AUTO_MINE_ENABLED !== undefined) cfgWaAutoMineEnabled.value = String(c.WHATSAPP_AUTO_MINE_ENABLED);
       if (cfgWaAutoMineLimit && c.WHATSAPP_AUTO_MINE_LIMIT) cfgWaAutoMineLimit.value = c.WHATSAPP_AUTO_MINE_LIMIT;
+      if (cfgWaOnlyWithoutWebsite && c.WHATSAPP_ONLY_WITHOUT_WEBSITE !== undefined) cfgWaOnlyWithoutWebsite.value = String(c.WHATSAPP_ONLY_WITHOUT_WEBSITE);
       if (cfgWaAutoMineQueries && c.WHATSAPP_AUTO_MINE_QUERIES !== undefined) cfgWaAutoMineQueries.value = c.WHATSAPP_AUTO_MINE_QUERIES;
       if (cfgWaPitchTemplate && (c.WHATSAPP_COLD_PITCH_TEMPLATE || c.WHATSAPP_PITCH_TEMPLATE)) {
         cfgWaPitchTemplate.value = c.WHATSAPP_COLD_PITCH_TEMPLATE || c.WHATSAPP_PITCH_TEMPLATE;
@@ -1426,6 +1428,7 @@ document.addEventListener('DOMContentLoaded', () => {
       WHATSAPP_SCHEDULE_DAYS: cfgWaScheduleDays ? cfgWaScheduleDays.value : '1,2,3,4,5',
       WHATSAPP_AUTO_MINE_ENABLED: cfgWaAutoMineEnabled ? cfgWaAutoMineEnabled.value : '0',
       WHATSAPP_AUTO_MINE_LIMIT: cfgWaAutoMineLimit ? parseInt(cfgWaAutoMineLimit.value, 10) || 25 : 25,
+      WHATSAPP_ONLY_WITHOUT_WEBSITE: cfgWaOnlyWithoutWebsite ? cfgWaOnlyWithoutWebsite.value : '0',
       WHATSAPP_AUTO_MINE_QUERIES: cfgWaAutoMineQueries ? cfgWaAutoMineQueries.value.trim() : '',
       WHATSAPP_PITCH_TEMPLATE: cfgWaPitchTemplate ? cfgWaPitchTemplate.value.trim() : '',
       WHATSAPP_COLD_PITCH_TEMPLATE: cfgWaPitchTemplate ? cfgWaPitchTemplate.value.trim() : '',
