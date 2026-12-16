@@ -296,6 +296,9 @@ export async function processQueuedAutoReply(userId, chipId, leadId) {
       // Pausa a IA imediatamente após handoff para o closer assumir sem interferência
       db.setLeadAiPaused(updatedLead.id, true, uid);
       console.log(`✅ [WA Auto-Reply] Lead #${updatedLead.id} qualificado -> transbordo executado e IA pausada para handoff humano.`);
+    } else if (updatedLead.status === 'disqualified') {
+      db.setLeadAiPaused(updatedLead.id, true, uid);
+      console.log(`🛑 [WA Auto-Reply] Lead #${updatedLead.id} desqualificado -> IA pausada automaticamente para não insistir.`);
     }
   } catch (err) {
     console.error(`❌ [WA Auto-Reply User #${uid}] Erro ao processar lead #${leadId}:`, err.message);

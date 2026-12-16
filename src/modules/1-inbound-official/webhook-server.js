@@ -1922,10 +1922,14 @@ app.get(['/', '/dashboard'], (req, res) => {
 });
 
 let autoMinerTimerId = null;
+const AUTO_MINE_DEFAULT_MAX_RUNS_PER_DAY = 6;
+const AUTO_MINE_MIN_PENDING_REFILL = 5;
+const AUTO_MINE_REFILL_COOLDOWN_MS = 10 * 60 * 1000;
 
-export function runAutoMinerCheckOnce(now = new Date()) {
+export function runAutoMinerCheckOnce(now = new Date(), { runPipelineFn = runGmnPipeline } = {}) {
   const parts = getBrasiliaTimeParts(now);
   const users = db.getAllUsers();
+  const startedUsers = [];
 
   for (const u of users) {
     if (!u.active) continue;
@@ -1942,8 +1946,8 @@ export function runAutoMinerCheckOnce(now = new Date()) {
     // Dispara auto-mineração até 10 min antes da janela (ex.: 08:50 para 09:00)
     if (parts.minutesOfDay < Math.max(0, startMin - 10) || parts.minutesOfDay >= endMin) continue;
 
-    const lastDate = db.getSetting('whatsapp_auto_mine_last_date', '', uid) || '';
-    if (lastDate === parts.dateKey) continue;
+    const state = getMinerState(uid);
+    if (state.status === 'running') continue;
 
     const rawQueries = db.getSetting('whatsapp_auto_mine_queries', '', uid) || '';
     const queries = rawQueries
@@ -1952,8 +1956,27 @@ export function runAutoMinerCheckOnce(now = new Date()) {
       .filter(q => q.length >= 4);
     if (queries.length === 0) continue;
 
-    const state = getMinerState(uid);
-    if (state.status === 'running') continue;
+    const lastDate = db.getSetting('whatsapp_auto_mine_last_date', '', uid) || '';
+    const maxRuns = Math.max(
+      1,
+      Math.min(12, parseInt(db.getSetting('whatsapp_auto_mine_max_runs', String(AUTO_MINE_DEFAULT_MAX_RUNS_PER_DAY), uid) || String(AUTO_MINE_DEFAULT_MAX_RUNS_PER_DAY), 10) || AUTO_MINE_DEFAULT_MAX_RUNS_PER_DAY)
+    );
+
+    let runsToday = 0;
+    let runReason = 'daily_first';
+    if (lastDate === parts.dateKey) {
+      runsToday = parseInt(db.getSetting('whatsapp_auto_mine_runs_today', '1', uid) || '1', 10) || 1;
+      const lastRunMs = parseInt(db.getSetting('whatsapp_auto_mine_last_run_at', '0', uid) || '0', 10) || 0;
+      const dispatcherEnabled = db.getSetting('whatsapp_dispatcher_enabled', '0', uid) === '1';
+      if (!dispatcherEnabled) continue;
+      if (runsToday >= maxRuns) continue;
+      if (now.getTime() - lastRunMs < AUTO_MINE_REFILL_COOLDOWN_MS) continue;
+
+      const disp = getDispatcherForUser(uid);
+      if (disp.getSentTodayCount() >= disp.dailyLimit) continue;
+      if (disp.getPendingLeadsCount() >= AUTO_MINE_MIN_PENDING_REFILL) continue;
+      runReason = `refill_${runsToday + 1}/${maxRuns}`;
+    }
 
     const cursor = parseInt(db.getSetting('whatsapp_auto_mine_cursor', '0', uid) || '0', 10) || 0;
     const chosenQuery = queries[cursor % queries.length];
@@ -1961,6 +1984,8 @@ export function runAutoMinerCheckOnce(now = new Date()) {
     const limit = Math.max(5, Math.min(100, parseInt(db.getSetting('whatsapp_auto_mine_limit', '25', uid) || '25', 10) || 25));
 
     db.setSetting('whatsapp_auto_mine_last_date', parts.dateKey, uid);
+    db.setSetting('whatsapp_auto_mine_runs_today', String(runsToday + 1), uid);
+    db.setSetting('whatsapp_auto_mine_last_run_at', String(now.getTime()), uid);
     db.setSetting('whatsapp_auto_mine_cursor', String(nextCursor), uid);
 
     Object.assign(state, {
@@ -1973,14 +1998,15 @@ export function runAutoMinerCheckOnce(now = new Date()) {
       error: null
     });
 
-    appendLog('miner', `[Auto-Miner ${parts.dateKey}] Iniciando mineração diária: "${chosenQuery}" (${limit} empresas)...`, 'info', uid);
+    startedUsers.push({ userId: uid, query: chosenQuery, reason: runReason, runsToday: runsToday + 1 });
+    appendLog('miner', `[Auto-Miner ${parts.dateKey} • ${runReason}] Iniciando mineração: "${chosenQuery}" (${limit} empresas)...`, 'info', uid);
 
-    runGmnPipeline({ query: chosenQuery, limit, fromApi: true, userId: uid })
+    Promise.resolve(runPipelineFn({ query: chosenQuery, limit, fromApi: true, userId: uid }))
       .then(result => {
         state.status = 'completed';
         state.completedAt = new Date().toISOString();
         state.lastResult = result;
-        appendLog('miner', `[Auto-Miner] Concluído! ${result.total} empresas coletadas para "${chosenQuery}".`, 'success', uid);
+        appendLog('miner', `[Auto-Miner] Concluído! ${result?.total ?? 0} empresas coletadas para "${chosenQuery}".`, 'success', uid);
       })
       .catch(err => {
         state.status = 'error';
@@ -1989,6 +2015,8 @@ export function runAutoMinerCheckOnce(now = new Date()) {
         appendLog('miner', `[Auto-Miner] Falha ao minerar "${chosenQuery}": ${err.message}`, 'error', uid);
       });
   }
+
+  return startedUsers;
 }
 
 const PORT = settings.server.port;
