@@ -351,9 +351,9 @@ export async function processQueuedAutoReply(userId, chipId, leadId) {
 
 export function isAutoGreetingMessage(text) {
   const clean = String(text || '').trim();
-  if (!clean || clean.length > 420) return false;
+  if (!clean || clean.length > 480) return false;
 
-  const autoGreetingRegex = /(agrade[cç][eo]\s+(o\s+|seu\s+)?contato|obrigad[oa]\s+por\s+entrar\s+em\s+contato|como\s+(podemos|posso)\s+(te\s+|lhe\s+)?ajudar|em\s+que\s+(posso|podemos)\s+ajudar|mensagem\s+autom[aá]tica|resposta\s+autom[aá]tica|atendimento\s+autom[aá]tic[oa]|hor[aá]rio\s+de\s+atendimento|no\s+momento\s+n[aã]o\s+estamos|retornaremos\s+em\s+breve|estamos\s+ausentes|aguarde\s+(um\s+momento|nosso\s+atendimento)|logo\s+(um\s+|noss[oa]\s+).*entrar[aá]\s+em\s+contato|seja\s+(?:muito\s+)?bem[- ]vind[oa](?:\s*\(\s*a\s*\))?|(?:vou|vamos)\s+te\s+fazer\s+algumas\s+pergunt(?:as|inhas))/i;
+  const autoGreetingRegex = /(agrade(?:ce|cemos|[cç][eo])\s+(?:(?:o|a)\s+)?(?:(?:seu|sua)\s+)?(?:contato|mensagem)|obrigad[oa]\s+por\s+entrar\s+em\s+contato|como\s+(podemos|posso)\s+(te\s+|lhe\s+)?ajudar|em\s+que\s+(posso|podemos)\s+ajudar|mensagem\s+autom[aá]tica|resposta\s+autom[aá]tica|atendimento\s+autom[aá]tic[oa]|atendimento\s+personalizado\s+e\s+eficiente|hor[aá]rio\s+de\s+atendimento|no\s+momento\s+n[aã]o\s+estamos|retornaremos\s+em\s+breve|estamos\s+ausentes|aguarde\s+(um\s+momento|nosso\s+atendimento)|logo\s+(um\s+|noss[oa]\s+).*entrar[aá]\s+em\s+contato|seja\s+(?:muito\s+)?bem[- ]vind[oa](?:\s*\(\s*a\s*\))?|(?:vou|vamos)\s+te\s+fazer\s+algumas\s+pergunt(?:as|inhas))/i;
   if (!autoGreetingRegex.test(clean)) return false;
 
   // Se além da saudação vier uma pergunta humana real ou resposta direta, NÃO descarta

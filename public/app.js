@@ -2892,8 +2892,6 @@ document.addEventListener('DOMContentLoaded', () => {
   // ============================================================================
   // ABA ATENDIMENTO — INBOX AO VIVO (LISTA + CHAT + PAUSA IA + TEXTO & ÁUDIO PTT)
   // ============================================================================
-  const btnTopbarAtendimento = document.getElementById('btnTopbarAtendimento');
-  const topbarInboxBadge = document.getElementById('topbarInboxBadge');
   const btnViewOverview = document.getElementById('btnViewOverview');
   const btnViewAtendimento = document.getElementById('btnViewAtendimento');
   const inboxAwaitingBadge = document.getElementById('inboxAwaitingBadge');
@@ -2982,11 +2980,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function updateInboxBadges(awaitingCount) {
     const n = Number(awaitingCount) || 0;
-    [inboxAwaitingBadge, topbarInboxBadge].forEach(el => {
-      if (!el) return;
-      el.textContent = n > 99 ? '99+' : String(n);
-      el.classList.toggle('hidden', n <= 0);
-    });
+    if (inboxAwaitingBadge) {
+      inboxAwaitingBadge.textContent = n > 99 ? '99+' : String(n);
+      inboxAwaitingBadge.classList.toggle('hidden', n <= 0);
+    }
   }
 
   async function refreshInboxBadgeOnly() {
@@ -3323,7 +3320,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   safeListen(btnViewOverview, 'click', () => switchMainView('overview'));
   safeListen(btnViewAtendimento, 'click', () => switchMainView('atendimento'));
-  safeListen(btnTopbarAtendimento, 'click', () => switchMainView('atendimento'));
 
   safeListen(inboxConversationList, 'click', (e) => {
     const item = e.target.closest('.inbox-conv-item');

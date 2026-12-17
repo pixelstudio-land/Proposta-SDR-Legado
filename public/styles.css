@@ -98,10 +98,12 @@ body {
 .topbar-inner {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 12px 24px;
+  padding: 10px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 .brand {
   display: flex;
@@ -145,7 +147,18 @@ body {
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.topbar-actions .btn,
+.topbar-actions .status-indicator {
+  white-space: nowrap;
+}
+@media (max-width: 1380px) {
+  .brand-divider,
+  .brand-scope {
+    display: none;
+  }
 }
 .status-indicator {
   display: flex;
@@ -235,10 +248,17 @@ body {
 .main-container {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 24px;
+  padding: 18px 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+#viewOverview {
   display: flex;
   flex-direction: column;
   gap: 24px;
+  width: 100%;
 }
 
 /* ==============================================================================
@@ -1898,7 +1918,7 @@ input:-webkit-autofill:active {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 18px;
+  margin-bottom: 0;
   padding: 6px 8px;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
@@ -1962,9 +1982,11 @@ input:-webkit-autofill:active {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  height: calc(100vh - 170px);
+  height: calc(100vh - 156px);
   min-height: 540px;
+  max-height: 820px;
   overflow: hidden;
+  width: 100%;
 }
 
 .inbox-sidebar {
@@ -2002,8 +2024,10 @@ input:-webkit-autofill:active {
 
 .inbox-search {
   width: 100%;
+  height: 36px;
   font-size: 12.5px;
-  padding: 8px 10px;
+  padding: 7px 11px;
+  margin: 0;
 }
 
 .inbox-filter-row {
@@ -2050,6 +2074,7 @@ input:-webkit-autofill:active {
 
 .inbox-conv-item {
   width: 100%;
+  font-family: inherit;
   text-align: left;
   border: none;
   border-bottom: 1px solid rgba(26, 34, 52, 0.65);
@@ -2238,6 +2263,9 @@ input:-webkit-autofill:active {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.inbox-thread-actions .btn {
+  white-space: nowrap;
 }
 
 .inbox-messages {
