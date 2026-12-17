@@ -1,11 +1,12 @@
 FROM node:22-bookworm-slim
 
-# Dependências de sistema para utilitários e Playwright
+# Dependências de sistema para utilitários, conversão de áudio PTT e Playwright
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
     git \
     procps \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -23,7 +24,7 @@ RUN npx playwright install --with-deps chromium
 COPY . .
 
 # Garante existência das pastas de persistência
-RUN mkdir -p data/logs data/sessions data/whatsapp-auth data/wa_sessions data/exports config
+RUN mkdir -p data/logs data/sessions data/whatsapp-auth data/wa_sessions data/exports data/media config
 
 EXPOSE 3000
 

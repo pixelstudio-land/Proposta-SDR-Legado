@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" href="/apple-icon.png">
   <link rel="apple-touch-icon" href="/apple-icon.png">
   <link rel="shortcut icon" href="/apple-icon.png">
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
   <!-- Top Navigation Bar (Oculta até autenticação JWT válida) -->
@@ -47,6 +47,13 @@
           </svg>
           <span>Gestão de Clientes</span>
         </button>
+        <button id="btnTopbarAtendimento" class="btn btn-secondary btn-sm" type="button" title="Abrir inbox ao vivo de conversas WhatsApp">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span>Atendimento</span>
+          <span id="topbarInboxBadge" class="inbox-count-pill hidden">0</span>
+        </button>
         <button id="btnOpenSettings" class="btn btn-secondary btn-sm" type="button" title="Conexões e Configurações de API">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path>
@@ -76,6 +83,28 @@
   </header>
 
   <main id="appMainContainer" class="main-container hidden">
+    <!-- Seletor de Visão Principal (Visão Geral vs Atendimento Ao Vivo) -->
+    <nav class="view-switcher-bar" aria-label="Navegação principal do painel">
+      <button id="btnViewOverview" class="view-tab-btn active" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="7" height="9" x="3" y="3" rx="1"></rect>
+          <rect width="7" height="5" x="14" y="3" rx="1"></rect>
+          <rect width="7" height="9" x="14" y="12" rx="1"></rect>
+          <rect width="7" height="5" x="3" y="16" rx="1"></rect>
+        </svg>
+        <span>Visão Geral</span>
+      </button>
+      <button id="btnViewAtendimento" class="view-tab-btn" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span>Atendimento</span>
+        <span id="inboxAwaitingBadge" class="inbox-count-pill hidden">0</span>
+      </button>
+      <span class="view-switcher-hint">Todas as abordagens e respostas aparecem ao vivo em <strong>Atendimento</strong> com etiqueta <strong>Lead Orgânico</strong>.</span>
+    </nav>
+
+    <div id="viewOverview">
     <!-- Top KPI Grid: 6 Cards perfeitamente alinhados em 1 linha -->
     <section class="kpi-grid">
       <div class="kpi-card">
@@ -432,6 +461,96 @@
             </tr>
           </tbody>
         </table>
+      </div>
+    </section>
+    </div><!-- /#viewOverview -->
+
+    <!-- Aba Atendimento: Inbox Ao Vivo Estilo WhatsApp/CRM -->
+    <section id="viewAtendimento" class="inbox-shell hidden" aria-label="Atendimento ao vivo">
+      <aside class="inbox-sidebar">
+        <div class="inbox-sidebar-head">
+          <div class="inbox-sidebar-title-row">
+            <h2 class="inbox-sidebar-title">Atendimento</h2>
+            <span id="inboxTotalLabel" class="font-mono inbox-total-label">0 conversas</span>
+          </div>
+          <input type="text" id="inboxSearchInput" class="form-input inbox-search" placeholder="Buscar empresa, telefone ou nicho...">
+          <div class="inbox-filter-row" id="inboxFilterRow">
+            <button type="button" class="inbox-filter-chip active" data-filter="all">Todos</button>
+            <button type="button" class="inbox-filter-chip" data-filter="replied">Responderam</button>
+            <button type="button" class="inbox-filter-chip" data-filter="active">IA Ativa</button>
+            <button type="button" class="inbox-filter-chip" data-filter="paused">Pausada</button>
+            <button type="button" class="inbox-filter-chip" data-filter="qualified">Qualificados</button>
+          </div>
+        </div>
+        <div id="inboxConversationList" class="inbox-conv-list">
+          <div class="inbox-empty-list">Carregando conversas...</div>
+        </div>
+      </aside>
+
+      <div class="inbox-main-pane">
+        <div id="inboxEmptyState" class="inbox-empty-state">
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="opacity: 0.45;">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <h3>Selecione uma conversa</h3>
+          <p>Clique em qualquer lead ao lado para acompanhar as mensagens da IA, pausar o atendimento e responder em texto ou áudio direto pelo seu chip conectado.</p>
+        </div>
+
+        <div id="inboxThreadPanel" class="inbox-thread hidden">
+          <header class="inbox-thread-head">
+            <div class="inbox-thread-lead-info">
+              <div class="inbox-avatar" id="inboxLeadAvatar">LD</div>
+              <div style="min-width: 0;">
+                <div class="inbox-thread-name-row">
+                  <strong id="inboxLeadName" class="inbox-thread-name">-</strong>
+                  <span id="inboxOriginBadge" class="inbox-badge-organic">Lead Orgânico</span>
+                  <span id="inboxStatusBadge" class="status-pill idle">-</span>
+                </div>
+                <div id="inboxLeadMeta" class="inbox-thread-meta font-mono">-</div>
+              </div>
+            </div>
+            <div class="inbox-thread-actions">
+              <button id="btnInboxToggleAi" type="button" class="btn btn-secondary btn-sm">Pausar IA</button>
+              <button id="btnInboxNotifyCloser" type="button" class="btn btn-secondary btn-sm" title="Enviar alerta deste lead para o Closer">Notificar Closer</button>
+              <button id="btnInboxSendCrm" type="button" class="btn btn-primary-gold btn-sm" title="Enviar Dossiê Comercial para o CRM">Enviar CRM</button>
+            </div>
+          </header>
+
+          <div id="inboxMessagesList" class="inbox-messages"></div>
+
+          <footer class="inbox-composer-wrap">
+            <div id="inboxComposerHint" class="inbox-composer-hint">
+              Ao enviar mensagem ou áudio manualmente, a <strong>IA é pausada automaticamente</strong> para esse contato.
+            </div>
+            <div id="inboxRecordingBar" class="inbox-recording-bar hidden">
+              <span class="inbox-rec-dot"></span>
+              <span class="font-mono" id="inboxRecordingTimer">00:00</span>
+              <span style="font-size: 12px; color: var(--text-secondary);">Gravando áudio PTT...</span>
+              <div style="margin-left: auto; display: flex; gap: 8px;">
+                <button id="btnInboxCancelAudio" type="button" class="btn btn-secondary btn-sm">Cancelar</button>
+                <button id="btnInboxSendAudio" type="button" class="btn btn-primary-gold btn-sm">Enviar Áudio</button>
+              </div>
+            </div>
+            <div class="inbox-composer-row" id="inboxComposerRow">
+              <textarea id="inboxComposerText" class="inbox-composer-input" rows="1" placeholder="Digite sua mensagem (Enter envia, Shift+Enter quebra linha)..."></textarea>
+              <button id="btnInboxRecordAudio" type="button" class="btn btn-secondary btn-sm inbox-icon-btn" title="Gravar e enviar áudio (PTT)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" x2="12" y1="19" y2="22"></line>
+                </svg>
+              </button>
+              <button id="btnInboxSendText" type="button" class="btn btn-primary-gold btn-sm inbox-send-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m22 2-7 20-4-9-9-4Z"></path>
+                  <path d="M22 2 11 13"></path>
+                </svg>
+                <span>Enviar</span>
+              </button>
+            </div>
+            <div id="inboxComposerFeedback" class="feedback-text" style="font-size: 12px; margin-top: 4px;"></div>
+          </footer>
+        </div>
       </div>
     </section>
   </main>
@@ -862,7 +981,7 @@
               <div class="form-field span-2">
                 <label for="cfgWaPitchTemplate" class="form-label">Mensagem Inicial — Disparo Frio WhatsApp (Google Maps)</label>
                 <textarea id="cfgWaPitchTemplate" class="form-input" rows="4" style="resize: vertical; font-size: 13px; line-height: 1.5; font-family: inherit;"></textarea>
-                <span class="form-hint">Variáveis disponíveis: <code>{empresa}</code>, <code>{cidade}</code>, <code>{nicho}</code>, <code>{nota}</code>, <code>{avaliacoes}</code> e <code>{saudacao}</code> (Bom dia/Boa tarde/Boa noite). Separe variações com <code>---</code> em uma linha própria para teste A/B/C automático.</span>
+                <span class="form-hint">Variáveis disponíveis: <code>{empresa}</code>, <code>{cidade}</code>, <code>{nicho}</code>, <code>{nota}</code>, <code>{avaliacoes}</code> e <code>{saudacao}</code>. Para enviar <strong>1 texto fixo</strong> (sem variação), deixe apenas uma mensagem sem <code>---</code>. Para teste A/B/C, separe variações com <code>---</code> em linha própria.</span>
               </div>
 
               <div class="form-field span-2">
@@ -1293,6 +1412,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=13"></script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>

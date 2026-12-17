@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS conversation_history (
     lead_id INTEGER NOT NULL,
     role TEXT NOT NULL,                  -- 'system', 'assistant', 'user'
     content TEXT NOT NULL,
+    media_url TEXT,
+    media_type TEXT,                     -- 'audio' | null
+    sender_kind TEXT,                    -- 'lead' | 'ai' | 'human' | null
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(lead_id) REFERENCES leads(id) ON DELETE CASCADE,
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE

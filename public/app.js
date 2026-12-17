@@ -2773,6 +2773,7 @@ document.addEventListener('DOMContentLoaded', () => {
     pollLogs();
     fetchWhatsAppStatus();
     loadWaDispatcherStatus();
+    refreshInboxBadgeOnly();
 
     if (heartbeatInterval) clearInterval(heartbeatInterval);
     heartbeatInterval = setInterval(() => {
@@ -2781,6 +2782,7 @@ document.addEventListener('DOMContentLoaded', () => {
       pollLogs();
       fetchWhatsAppStatus();
       loadWaDispatcherStatus();
+      if (activeMainView !== 'atendimento') refreshInboxBadgeOnly();
     }, 3000);
   }
 
@@ -2875,6 +2877,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   safeListen(btnLogout, 'click', async () => {
     if (!confirm('Deseja encerrar a sessão do painel operacional?')) return;
+    stopInboxPolling();
+    cancelAudioRecording();
     try {
       await originalFetch('/api/auth/logout', {
         method: 'POST',
@@ -2883,6 +2887,539 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch { }
     currentUser = null;
     showLoginOverlay();
+  });
+
+  // ============================================================================
+  // ABA ATENDIMENTO — INBOX AO VIVO (LISTA + CHAT + PAUSA IA + TEXTO & ÁUDIO PTT)
+  // ============================================================================
+  const btnTopbarAtendimento = document.getElementById('btnTopbarAtendimento');
+  const topbarInboxBadge = document.getElementById('topbarInboxBadge');
+  const btnViewOverview = document.getElementById('btnViewOverview');
+  const btnViewAtendimento = document.getElementById('btnViewAtendimento');
+  const inboxAwaitingBadge = document.getElementById('inboxAwaitingBadge');
+  const viewOverview = document.getElementById('viewOverview');
+  const viewAtendimento = document.getElementById('viewAtendimento');
+
+  const inboxTotalLabel = document.getElementById('inboxTotalLabel');
+  const inboxSearchInput = document.getElementById('inboxSearchInput');
+  const inboxFilterRow = document.getElementById('inboxFilterRow');
+  const inboxConversationList = document.getElementById('inboxConversationList');
+
+  const inboxEmptyState = document.getElementById('inboxEmptyState');
+  const inboxThreadPanel = document.getElementById('inboxThreadPanel');
+  const inboxLeadAvatar = document.getElementById('inboxLeadAvatar');
+  const inboxLeadName = document.getElementById('inboxLeadName');
+  const inboxOriginBadge = document.getElementById('inboxOriginBadge');
+  const inboxStatusBadge = document.getElementById('inboxStatusBadge');
+  const inboxLeadMeta = document.getElementById('inboxLeadMeta');
+  const btnInboxToggleAi = document.getElementById('btnInboxToggleAi');
+  const btnInboxNotifyCloser = document.getElementById('btnInboxNotifyCloser');
+  const btnInboxSendCrm = document.getElementById('btnInboxSendCrm');
+
+  const inboxMessagesList = document.getElementById('inboxMessagesList');
+  const inboxComposerRow = document.getElementById('inboxComposerRow');
+  const inboxComposerText = document.getElementById('inboxComposerText');
+  const btnInboxRecordAudio = document.getElementById('btnInboxRecordAudio');
+  const btnInboxSendText = document.getElementById('btnInboxSendText');
+  const inboxRecordingBar = document.getElementById('inboxRecordingBar');
+  const inboxRecordingTimer = document.getElementById('inboxRecordingTimer');
+  const btnInboxCancelAudio = document.getElementById('btnInboxCancelAudio');
+  const btnInboxSendAudio = document.getElementById('btnInboxSendAudio');
+  const inboxComposerFeedback = document.getElementById('inboxComposerFeedback');
+
+  let activeMainView = 'overview';
+  let activeInboxFilter = 'all';
+  let selectedInboxLeadId = null;
+  let selectedInboxLead = null;
+  let inboxPollTimer = null;
+  let inboxSearchTimer = null;
+  let inboxMediaRecorder = null;
+  let inboxMediaStream = null;
+  let inboxAudioChunks = [];
+  let inboxRecTimerInterval = null;
+  let inboxRecSeconds = 0;
+
+  function setInboxFeedback(msg, isError = false) {
+    if (!inboxComposerFeedback) return;
+    inboxComposerFeedback.textContent = msg || '';
+    inboxComposerFeedback.className = isError ? 'feedback-text error' : 'feedback-text success';
+  }
+
+  function getLeadInitials(name) {
+    const clean = String(name || 'LD').trim().split(/\s+/).filter(Boolean);
+    if (clean.length === 0) return 'LD';
+    if (clean.length === 1) return clean[0].slice(0, 2).toUpperCase();
+    return (clean[0][0] + clean[1][0]).toUpperCase();
+  }
+
+  function formatInboxTime(rawTs) {
+    if (!rawTs) return '';
+    const iso = String(rawTs).includes('T') ? String(rawTs) : `${String(rawTs).replace(' ', 'T')}Z`;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const brNow = new Date(Date.now() - 3 * 3600 * 1000);
+    const brDate = new Date(d.getTime() - 3 * 3600 * 1000);
+    const hh = String(brDate.getUTCHours()).padStart(2, '0');
+    const mm = String(brDate.getUTCMinutes()).padStart(2, '0');
+    if (
+      brNow.getUTCFullYear() === brDate.getUTCFullYear() &&
+      brNow.getUTCMonth() === brDate.getUTCMonth() &&
+      brNow.getUTCDate() === brDate.getUTCDate()
+    ) {
+      return `${hh}:${mm}`;
+    }
+    const dd = String(brDate.getUTCDate()).padStart(2, '0');
+    const mo = String(brDate.getUTCMonth() + 1).padStart(2, '0');
+    return `${dd}/${mo} ${hh}:${mm}`;
+  }
+
+  function statusLabelPt(status) {
+    if (status === 'qualified') return { text: 'Qualificado', cls: 'status-pill running' };
+    if (status === 'disqualified') return { text: 'Desqualificado', cls: 'status-pill error' };
+    if (status === 'in_qualification') return { text: 'Em Triagem', cls: 'status-pill idle' };
+    return { text: 'Novo', cls: 'status-pill idle' };
+  }
+
+  function updateInboxBadges(awaitingCount) {
+    const n = Number(awaitingCount) || 0;
+    [inboxAwaitingBadge, topbarInboxBadge].forEach(el => {
+      if (!el) return;
+      el.textContent = n > 99 ? '99+' : String(n);
+      el.classList.toggle('hidden', n <= 0);
+    });
+  }
+
+  async function refreshInboxBadgeOnly() {
+    if (!currentUser) return;
+    try {
+      const res = await fetch('/api/dashboard/inbox?filter=all');
+      const data = await res.json();
+      if (data.success && data.counts) {
+        updateInboxBadges(data.counts.awaiting);
+      }
+    } catch { }
+  }
+
+  function stopInboxPolling() {
+    if (inboxPollTimer) {
+      clearInterval(inboxPollTimer);
+      inboxPollTimer = null;
+    }
+  }
+
+  function startInboxPolling() {
+    stopInboxPolling();
+    inboxPollTimer = setInterval(() => {
+      if (document.hidden || activeMainView !== 'atendimento' || !currentUser) return;
+      loadInboxList({ silent: true });
+      if (selectedInboxLeadId) {
+        loadInboxMessages(selectedInboxLeadId, { silent: true });
+      }
+    }, 4000);
+  }
+
+  function switchMainView(view) {
+    activeMainView = view === 'atendimento' ? 'atendimento' : 'overview';
+    const isInbox = activeMainView === 'atendimento';
+
+    if (viewOverview) viewOverview.classList.toggle('hidden', isInbox);
+    if (viewAtendimento) viewAtendimento.classList.toggle('hidden', !isInbox);
+    if (btnViewOverview) btnViewOverview.classList.toggle('active', !isInbox);
+    if (btnViewAtendimento) btnViewAtendimento.classList.toggle('active', isInbox);
+
+    if (isInbox) {
+      loadInboxList();
+      startInboxPolling();
+    } else {
+      stopInboxPolling();
+      cancelAudioRecording();
+    }
+  }
+
+  function renderInboxThreadHeader(lead) {
+    if (!lead) return;
+    const displayName = lead.company_name || lead.name || lead.phone || `Lead #${lead.id}`;
+    if (inboxLeadAvatar) inboxLeadAvatar.textContent = getLeadInitials(displayName);
+    if (inboxLeadName) inboxLeadName.textContent = displayName;
+    if (inboxOriginBadge) inboxOriginBadge.textContent = lead.origin_label || (lead.source === 'inbound_official' ? 'Inbound' : 'Lead Orgânico');
+
+    const st = statusLabelPt(lead.status);
+    if (inboxStatusBadge) {
+      inboxStatusBadge.textContent = st.text;
+      inboxStatusBadge.className = st.cls;
+    }
+
+    const parts = [];
+    if (lead.phone) parts.push(lead.phone);
+    if (lead.niche) parts.push(lead.niche);
+    if (lead.ai_paused) parts.push('IA Pausada');
+    if (inboxLeadMeta) inboxLeadMeta.textContent = parts.join(' • ') || '-';
+
+    if (btnInboxToggleAi) {
+      const paused = Number(lead.ai_paused) === 1;
+      btnInboxToggleAi.textContent = paused ? 'Retomar IA' : 'Pausar IA';
+      btnInboxToggleAi.className = paused ? 'btn btn-secondary btn-sm' : 'btn btn-secondary-dark btn-sm';
+      btnInboxToggleAi.style.cssText = paused
+        ? 'border-color: rgba(16,185,129,0.45); color: #34d399;'
+        : 'border-color: rgba(245,158,11,0.45); color: #fbbf24;';
+    }
+    if (btnInboxSendCrm) {
+      btnInboxSendCrm.textContent = Number(lead.crm_synced) === 1 ? 'Reenviar CRM' : 'Enviar CRM';
+    }
+  }
+
+  function renderInboxMessages(messages, preserveScroll = false) {
+    if (!inboxMessagesList) return;
+    const wasNearBottom = (inboxMessagesList.scrollHeight - inboxMessagesList.scrollTop - inboxMessagesList.clientHeight) < 90;
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      inboxMessagesList.innerHTML = '<div class="inbox-empty-list">Nenhuma mensagem trocada ainda para este lead.</div>';
+      return;
+    }
+
+    inboxMessagesList.innerHTML = messages.map(m => {
+      const kind = m.sender_kind || (m.role === 'user' ? 'lead' : 'ai');
+      const senderLabel = kind === 'lead' ? 'Cliente' : (kind === 'human' ? 'Você (Manual)' : 'IA');
+      const safeText = escapeHtml(String(m.content || ''));
+      const audioHtml = (m.media_type === 'audio' && m.media_url)
+        ? `<audio class="inbox-audio-player" controls preload="metadata" src="${escapeHtml(m.media_url)}"></audio>`
+        : '';
+      const timeLabel = formatInboxTime(m.created_at);
+      return `
+        <div class="inbox-msg-row ${escapeHtml(kind)}">
+          <span class="inbox-msg-sender">${escapeHtml(senderLabel)}</span>
+          <div class="inbox-msg-bubble">
+            ${safeText ? `<div>${safeText}</div>` : ''}
+            ${audioHtml}
+          </div>
+          <span class="inbox-msg-time font-mono">${escapeHtml(timeLabel)}</span>
+        </div>
+      `;
+    }).join('');
+
+    if (!preserveScroll || wasNearBottom) {
+      inboxMessagesList.scrollTop = inboxMessagesList.scrollHeight;
+    }
+  }
+
+  async function loadInboxList({ silent = false } = {}) {
+    if (!inboxConversationList) return;
+    try {
+      const q = inboxSearchInput ? inboxSearchInput.value.trim() : '';
+      const params = new URLSearchParams({ filter: activeInboxFilter });
+      if (q) params.set('search', q);
+      const res = await fetch(`/api/dashboard/inbox?${params.toString()}`);
+      const data = await res.json();
+      if (!data.success) return;
+
+      const list = Array.isArray(data.conversations) ? data.conversations : [];
+      if (data.counts) {
+        updateInboxBadges(data.counts.awaiting);
+        if (inboxTotalLabel) inboxTotalLabel.textContent = `${data.counts.total} conversa${data.counts.total === 1 ? '' : 's'}`;
+      }
+
+      if (list.length === 0) {
+        inboxConversationList.innerHTML = '<div class="inbox-empty-list">Nenhuma conversa encontrada para este filtro.</div>';
+        return;
+      }
+
+      inboxConversationList.innerHTML = list.map(c => {
+        const isActive = Number(c.id) === Number(selectedInboxLeadId);
+        const prefix = c.last_sender_kind === 'lead' ? '' : (c.last_sender_kind === 'human' ? 'Você: ' : 'IA: ');
+        const preview = escapeHtml(`${prefix}${c.last_message || ''}`.slice(0, 80));
+        const pausedTag = Number(c.ai_paused) === 1
+          ? '<span class="inbox-badge-organic inbox-tag-paused">IA Pausada</span>'
+          : '';
+        const replyTag = c.awaiting_reply
+          ? '<span class="inbox-badge-organic inbox-tag-reply">Respondeu</span>'
+          : '';
+        const qualTag = c.status === 'qualified'
+          ? '<span class="inbox-badge-organic">Qualificado</span>'
+          : '';
+        return `
+          <button type="button" class="inbox-conv-item ${isActive ? 'active' : ''}" data-lead-id="${Number(c.id)}">
+            <div class="inbox-avatar">${escapeHtml(getLeadInitials(c.company_name))}</div>
+            <div class="inbox-conv-body">
+              <div class="inbox-conv-top">
+                <span class="inbox-conv-name">${escapeHtml(c.company_name)}</span>
+                <span class="inbox-conv-time font-mono">${escapeHtml(formatInboxTime(c.last_message_at))}</span>
+              </div>
+              <div class="inbox-conv-preview">${preview || 'Sem mensagens ainda'}</div>
+              <div class="inbox-conv-tags">
+                <span class="inbox-badge-organic">${escapeHtml(c.origin_label || 'Lead Orgânico')}</span>
+                ${replyTag}
+                ${pausedTag}
+                ${qualTag}
+              </div>
+            </div>
+          </button>
+        `;
+      }).join('');
+    } catch (err) {
+      if (!silent) {
+        inboxConversationList.innerHTML = '<div class="inbox-empty-list">Erro ao carregar conversas.</div>';
+      }
+    }
+  }
+
+  async function loadInboxMessages(leadId, { silent = false } = {}) {
+    if (!leadId) return;
+    try {
+      const res = await fetch(`/api/dashboard/inbox/${Number(leadId)}/messages`);
+      const data = await res.json();
+      if (!data.success) return;
+      selectedInboxLead = data.lead;
+      if (inboxEmptyState) inboxEmptyState.classList.add('hidden');
+      if (inboxThreadPanel) inboxThreadPanel.classList.remove('hidden');
+      renderInboxThreadHeader(data.lead);
+      renderInboxMessages(data.messages || [], silent);
+    } catch (err) {
+      if (!silent) setInboxFeedback('Erro ao carregar histórico.', true);
+    }
+  }
+
+  function openInboxThread(leadId) {
+    selectedInboxLeadId = Number(leadId);
+    setInboxFeedback('');
+    document.querySelectorAll('.inbox-conv-item').forEach(el => {
+      el.classList.toggle('active', Number(el.dataset.leadId) === selectedInboxLeadId);
+    });
+    loadInboxMessages(selectedInboxLeadId, { silent: false });
+  }
+
+  async function sendInboxText() {
+    if (!selectedInboxLeadId || !inboxComposerText) return;
+    const text = inboxComposerText.value.trim();
+    if (!text) return;
+
+    if (btnInboxSendText) btnInboxSendText.disabled = true;
+    setInboxFeedback('Enviando pelo WhatsApp...');
+    try {
+      const res = await fetch(`/api/dashboard/inbox/${selectedInboxLeadId}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setInboxFeedback(data.error || 'Falha ao enviar mensagem.', true);
+        return;
+      }
+      inboxComposerText.value = '';
+      inboxComposerText.style.height = '40px';
+      selectedInboxLead = data.lead;
+      setInboxFeedback('Mensagem enviada — IA pausada automaticamente.');
+      await Promise.all([loadInboxMessages(selectedInboxLeadId), loadInboxList({ silent: true })]);
+    } catch (err) {
+      setInboxFeedback(`Erro ao enviar: ${err.message}`, true);
+    } finally {
+      if (btnInboxSendText) btnInboxSendText.disabled = false;
+    }
+  }
+
+  function cancelAudioRecording() {
+    if (inboxRecTimerInterval) {
+      clearInterval(inboxRecTimerInterval);
+      inboxRecTimerInterval = null;
+    }
+    inboxRecSeconds = 0;
+    if (inboxMediaRecorder && inboxMediaRecorder.state !== 'inactive') {
+      try {
+        inboxMediaRecorder.ondataavailable = null;
+        inboxMediaRecorder.onstop = null;
+        inboxMediaRecorder.stop();
+      } catch { }
+    }
+    inboxMediaRecorder = null;
+    if (inboxMediaStream) {
+      try { inboxMediaStream.getTracks().forEach(t => t.stop()); } catch { }
+      inboxMediaStream = null;
+    }
+    inboxAudioChunks = [];
+    if (inboxRecordingBar) inboxRecordingBar.classList.add('hidden');
+    if (inboxComposerRow) inboxComposerRow.classList.remove('hidden');
+  }
+
+  async function startAudioRecording() {
+    if (!selectedInboxLeadId) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setInboxFeedback('Seu navegador não suporta gravação de áudio.', true);
+      return;
+    }
+    try {
+      inboxMediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus') ? 'audio/ogg;codecs=opus' : '');
+      inboxMediaRecorder = preferredMime
+        ? new MediaRecorder(inboxMediaStream, { mimeType: preferredMime })
+        : new MediaRecorder(inboxMediaStream);
+      inboxAudioChunks = [];
+      inboxMediaRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) inboxAudioChunks.push(ev.data);
+      };
+      inboxMediaRecorder.start();
+
+      inboxRecSeconds = 0;
+      if (inboxRecordingTimer) inboxRecordingTimer.textContent = '00:00';
+      if (inboxComposerRow) inboxComposerRow.classList.add('hidden');
+      if (inboxRecordingBar) inboxRecordingBar.classList.remove('hidden');
+      setInboxFeedback('');
+
+      inboxRecTimerInterval = setInterval(() => {
+        inboxRecSeconds++;
+        const mm = String(Math.floor(inboxRecSeconds / 60)).padStart(2, '0');
+        const ss = String(inboxRecSeconds % 60).padStart(2, '0');
+        if (inboxRecordingTimer) inboxRecordingTimer.textContent = `${mm}:${ss}`;
+      }, 1000);
+    } catch (err) {
+      setInboxFeedback(`Permissão de microfone negada ou indisponível: ${err.message}`, true);
+      cancelAudioRecording();
+    }
+  }
+
+  async function finishAndSendAudioRecording() {
+    if (!inboxMediaRecorder || !selectedInboxLeadId) return;
+    const rec = inboxMediaRecorder;
+    const mimeType = rec.mimeType || 'audio/webm';
+    if (btnInboxSendAudio) btnInboxSendAudio.disabled = true;
+    setInboxFeedback('Convertendo e enviando áudio PTT...');
+
+    rec.onstop = async () => {
+      try {
+        const blob = new Blob(inboxAudioChunks, { type: mimeType });
+        cancelAudioRecording();
+        if (blob.size < 256) {
+          setInboxFeedback('Áudio muito curto. Grave novamente.', true);
+          return;
+        }
+        const res = await fetch(`/api/dashboard/inbox/${selectedInboxLeadId}/send-audio`, {
+          method: 'POST',
+          headers: { 'Content-Type': mimeType.split(';')[0] || 'audio/webm' },
+          body: blob
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          setInboxFeedback(data.error || 'Falha ao enviar áudio.', true);
+          return;
+        }
+        setInboxFeedback('Áudio enviado — IA pausada automaticamente.');
+        await Promise.all([loadInboxMessages(selectedInboxLeadId), loadInboxList({ silent: true })]);
+      } catch (err) {
+        setInboxFeedback(`Erro ao enviar áudio: ${err.message}`, true);
+      } finally {
+        if (btnInboxSendAudio) btnInboxSendAudio.disabled = false;
+      }
+    };
+
+    try {
+      rec.stop();
+    } catch (err) {
+      cancelAudioRecording();
+      if (btnInboxSendAudio) btnInboxSendAudio.disabled = false;
+      setInboxFeedback(`Erro ao finalizar gravação: ${err.message}`, true);
+    }
+  }
+
+  safeListen(btnViewOverview, 'click', () => switchMainView('overview'));
+  safeListen(btnViewAtendimento, 'click', () => switchMainView('atendimento'));
+  safeListen(btnTopbarAtendimento, 'click', () => switchMainView('atendimento'));
+
+  safeListen(inboxConversationList, 'click', (e) => {
+    const item = e.target.closest('.inbox-conv-item');
+    if (item && item.dataset.leadId) {
+      openInboxThread(item.dataset.leadId);
+    }
+  });
+
+  safeListen(inboxFilterRow, 'click', (e) => {
+    const chip = e.target.closest('.inbox-filter-chip');
+    if (!chip) return;
+    activeInboxFilter = chip.dataset.filter || 'all';
+    document.querySelectorAll('.inbox-filter-chip').forEach(el => {
+      el.classList.toggle('active', el === chip);
+    });
+    loadInboxList();
+  });
+
+  safeListen(inboxSearchInput, 'input', () => {
+    clearTimeout(inboxSearchTimer);
+    inboxSearchTimer = setTimeout(() => loadInboxList(), 250);
+  });
+
+  safeListen(btnInboxSendText, 'click', sendInboxText);
+  safeListen(inboxComposerText, 'keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendInboxText();
+    }
+  });
+  safeListen(inboxComposerText, 'input', () => {
+    inboxComposerText.style.height = '40px';
+    inboxComposerText.style.height = `${Math.min(120, inboxComposerText.scrollHeight)}px`;
+  });
+
+  safeListen(btnInboxRecordAudio, 'click', startAudioRecording);
+  safeListen(btnInboxCancelAudio, 'click', () => {
+    cancelAudioRecording();
+    setInboxFeedback('Gravação cancelada.');
+  });
+  safeListen(btnInboxSendAudio, 'click', finishAndSendAudioRecording);
+
+  safeListen(btnInboxToggleAi, 'click', async () => {
+    if (!selectedInboxLeadId || !selectedInboxLead) return;
+    const nextPaused = Number(selectedInboxLead.ai_paused) !== 1;
+    btnInboxToggleAi.disabled = true;
+    try {
+      const res = await fetch(`/api/dashboard/leads/${selectedInboxLeadId}/toggle-ai`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: nextPaused })
+      });
+      const data = await res.json();
+      if (data.success && data.lead) {
+        selectedInboxLead = { ...selectedInboxLead, ...data.lead };
+        renderInboxThreadHeader(selectedInboxLead);
+        setInboxFeedback(nextPaused ? 'IA pausada para este contato.' : 'IA retomada para este contato.');
+        loadInboxList({ silent: true });
+      }
+    } finally {
+      btnInboxToggleAi.disabled = false;
+    }
+  });
+
+  safeListen(btnInboxNotifyCloser, 'click', async () => {
+    if (!selectedInboxLeadId) return;
+    btnInboxNotifyCloser.disabled = true;
+    try {
+      const res = await fetch(`/api/dashboard/leads/${selectedInboxLeadId}/notify-closer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      setInboxFeedback(data.success ? 'Closer notificado com sucesso!' : (data.error || 'Falha ao notificar Closer.'), !data.success);
+    } finally {
+      btnInboxNotifyCloser.disabled = false;
+    }
+  });
+
+  safeListen(btnInboxSendCrm, 'click', async () => {
+    if (!selectedInboxLeadId) return;
+    btnInboxSendCrm.disabled = true;
+    try {
+      const res = await fetch(`/api/dashboard/leads/${selectedInboxLeadId}/sync-crm`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (data.success && selectedInboxLead) {
+        selectedInboxLead.crm_synced = 1;
+        renderInboxThreadHeader(selectedInboxLead);
+      }
+      setInboxFeedback(data.success ? 'Dossiê enviado ao CRM!' : (data.error || 'Falha ao enviar para o CRM.'), !data.success);
+    } finally {
+      btnInboxSendCrm.disabled = false;
+    }
   });
 
   // Inicialização com Verificação de Autenticação (JWT Cookie HTTP-only)

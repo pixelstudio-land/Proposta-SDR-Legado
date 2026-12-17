@@ -333,6 +333,19 @@ class AppDatabase {
         this.db.exec('ALTER TABLE message_logs ADD COLUMN pitch_variant TEXT;');
       }
 
+      // G.2 Garante colunas de mídia e origem em conversation_history (para aba Atendimento)
+      if (this.tableExists('conversation_history')) {
+        if (!this.hasColumn('conversation_history', 'media_url')) {
+          this.db.exec('ALTER TABLE conversation_history ADD COLUMN media_url TEXT;');
+        }
+        if (!this.hasColumn('conversation_history', 'media_type')) {
+          this.db.exec('ALTER TABLE conversation_history ADD COLUMN media_type TEXT;');
+        }
+        if (!this.hasColumn('conversation_history', 'sender_kind')) {
+          this.db.exec('ALTER TABLE conversation_history ADD COLUMN sender_kind TEXT;');
+        }
+      }
+
       // H. Garante UPDATE explícito vinculando quaisquer registros órfãos ao admin inicial
       const tablesToBackfill = ['leads', 'app_settings', 'instagram_accounts', 'conversation_history', 'message_logs', 'blacklist', 'wa_sessions'];
       for (const tbl of tablesToBackfill) {
@@ -453,12 +466,12 @@ class AppDatabase {
     `);
 
     this.stmtAddMessage = this.db.prepare(`
-      INSERT INTO conversation_history (user_id, lead_id, role, content)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO conversation_history (user_id, lead_id, role, content, media_url, media_type, sender_kind)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
 
     this.stmtGetHistory = this.db.prepare(`
-      SELECT role, content, created_at
+      SELECT id, role, content, media_url, media_type, sender_kind, created_at
       FROM conversation_history
       WHERE lead_id = ? AND user_id = ?
       ORDER BY id ASC
@@ -888,7 +901,7 @@ class AppDatabase {
     return this.getLeadById(Number(leadId), uid);
   }
 
-  addConversationMessage(leadId, role, content, userId) {
+  addConversationMessage(leadId, role, content, userId, options = {}) {
     if (!leadId || !role || !content) {
       throw new Error('Parâmetros leadId, role e content são obrigatórios para registrar mensagem.');
     }
@@ -897,7 +910,15 @@ class AppDatabase {
     if (!lead) {
       throw new Error(`Lead #${leadId} não pertence ao usuário autenticado.`);
     }
-    const result = this.stmtAddMessage.run(uid, Number(leadId), role, String(content));
+    const mediaUrl = options?.mediaUrl || null;
+    const mediaType = options?.mediaType || null;
+    let senderKind = options?.senderKind || null;
+    if (!senderKind) {
+      if (role === 'user') senderKind = 'lead';
+      else if (String(content).startsWith('[Atendimento humano]')) senderKind = 'human';
+      else if (role === 'assistant') senderKind = 'ai';
+    }
+    const result = this.stmtAddMessage.run(uid, Number(leadId), role, String(content), mediaUrl, mediaType, senderKind);
     return Number(result.lastInsertRowid);
   }
 
@@ -905,6 +926,121 @@ class AppDatabase {
     if (!leadId) return [];
     const uid = this.requireUserId(userId);
     return this.stmtGetHistory.all(Number(leadId), uid, Number(limit));
+  }
+
+  getInboxMessages(leadId, userId, limit = 150) {
+    if (!leadId) return [];
+    const uid = this.requireUserId(userId);
+    const max = Math.max(10, Math.min(500, parseInt(limit, 10) || 150));
+    const rows = this.db.prepare(`
+      SELECT id, role, content, media_url, media_type, sender_kind, created_at
+      FROM conversation_history
+      WHERE lead_id = ? AND user_id = ?
+      ORDER BY id DESC
+      LIMIT ?
+    `).all(Number(leadId), uid, max);
+    return rows.reverse().map(r => {
+      const isHuman = r.sender_kind === 'human' || (r.role === 'assistant' && String(r.content || '').startsWith('[Atendimento humano]'));
+      const cleanContent = isHuman
+        ? String(r.content || '').replace(/^\[Atendimento humano\]\s*/i, '')
+        : String(r.content || '');
+      return {
+        ...r,
+        content: cleanContent,
+        sender_kind: r.sender_kind || (r.role === 'user' ? 'lead' : (isHuman ? 'human' : 'ai'))
+      };
+    });
+  }
+
+  getInboxConversations(userId, { search = '', filter = 'all', limit = 120 } = {}) {
+    const uid = this.requireUserId(userId);
+    const max = Math.max(10, Math.min(300, parseInt(limit, 10) || 120));
+    const q = String(search || '').trim().toLowerCase();
+
+    const rows = this.db.prepare(`
+      SELECT
+        l.id,
+        l.name,
+        l.company_name,
+        l.phone,
+        l.niche,
+        l.source,
+        l.status,
+        l.ai_paused,
+        l.crm_synced,
+        l.ai_summary,
+        l.created_at,
+        l.updated_at,
+        ch.id AS last_msg_id,
+        ch.role AS last_role,
+        ch.content AS last_message,
+        ch.media_type AS last_media_type,
+        ch.sender_kind AS last_sender_kind,
+        ch.created_at AS last_message_at,
+        COALESCE(cnt.total_msgs, 0) AS message_count,
+        COALESCE(cnt.user_msgs, 0) AS user_message_count
+      FROM leads l
+      LEFT JOIN (
+        SELECT lead_id, MAX(id) AS max_id, COUNT(*) AS total_msgs,
+               SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END) AS user_msgs
+        FROM conversation_history
+        WHERE user_id = ?
+        GROUP BY lead_id
+      ) cnt ON cnt.lead_id = l.id
+      LEFT JOIN conversation_history ch ON ch.id = cnt.max_id
+      WHERE l.user_id = ?
+        AND (
+          cnt.total_msgs > 0
+          OR EXISTS (
+            SELECT 1 FROM message_logs ml
+            WHERE ml.user_id = ? AND ml.lead_id = l.id AND ml.sender_account = 'whatsapp_dispatcher'
+          )
+        )
+      ORDER BY COALESCE(ch.created_at, l.updated_at, l.created_at) DESC, l.id DESC
+      LIMIT ?
+    `).all(uid, uid, uid, max);
+
+    return rows
+      .map(r => {
+        const isHuman = r.last_sender_kind === 'human' || (r.last_role === 'assistant' && String(r.last_message || '').startsWith('[Atendimento humano]'));
+        const cleanLast = isHuman
+          ? String(r.last_message || '').replace(/^\[Atendimento humano\]\s*/i, '')
+          : String(r.last_message || '');
+        const originLabel = r.source === 'inbound_official' ? 'Inbound' : 'Lead Orgânico';
+        return {
+          id: r.id,
+          name: r.name || '',
+          company_name: r.company_name || r.name || r.phone || `Lead #${r.id}`,
+          phone: r.phone || '',
+          niche: r.niche || '',
+          source: r.source || 'miner_gmn',
+          origin_label: originLabel,
+          status: r.status || 'in_qualification',
+          ai_paused: Number(r.ai_paused) === 1 ? 1 : 0,
+          crm_synced: Number(r.crm_synced) === 1 ? 1 : 0,
+          last_message: cleanLast || (r.last_media_type === 'audio' ? '🎵 Áudio' : ''),
+          last_role: r.last_role || 'assistant',
+          last_sender_kind: r.last_sender_kind || (r.last_role === 'user' ? 'lead' : (isHuman ? 'human' : 'ai')),
+          last_media_type: r.last_media_type || null,
+          last_message_at: r.last_message_at || r.updated_at || r.created_at,
+          message_count: Number(r.message_count) || 0,
+          has_lead_reply: Number(r.user_message_count) > 0,
+          awaiting_reply: r.last_role === 'user'
+        };
+      })
+      .filter(item => {
+        if (filter === 'active' && item.ai_paused === 1) return false;
+        if (filter === 'paused' && item.ai_paused !== 1) return false;
+        if (filter === 'qualified' && item.status !== 'qualified') return false;
+        if (filter === 'replied' && !item.has_lead_reply) return false;
+        if (!q) return true;
+        return (
+          item.company_name.toLowerCase().includes(q) ||
+          item.name.toLowerCase().includes(q) ||
+          item.phone.toLowerCase().includes(q) ||
+          item.niche.toLowerCase().includes(q)
+        );
+      });
   }
 
   logSentMessage(leadId, senderAccount, messageContent, userId, pitchVariant = null) {

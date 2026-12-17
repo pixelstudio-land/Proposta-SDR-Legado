@@ -23,6 +23,11 @@ import {
   deleteSessionForUser,
   subscribeSessionEvents,
   isNativeConnectedForUser,
+  getConnectedSessionsForUser,
+  sendNativeTextMessageForUser,
+  sendNativeAudioMessageForUser,
+  getUserMediaDir,
+  cancelPendingAutoReply,
   sendCloserAlert
 } from '../../integrations/whatsapp-client.js';
 import {
@@ -1462,6 +1467,184 @@ app.post('/api/dashboard/leads/:id/toggle-ai', (req, res) => {
     const updated = db.setLeadAiPaused(lead.id, nextPaused, req.user.id);
     appendLog('whatsapp', `IA ${nextPaused ? 'pausada' : 'retomada'} manualmente para lead #${lead.id} (${lead.company_name || lead.identifier}).`, 'info', req.user.id);
     return res.status(200).json({ success: true, lead: updated });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ============================================================================
+// ABA ATENDIMENTO — INBOX AO VIVO (TEXTO + ÁUDIO PTT + PAUSA IA, MULTI-TENANT)
+// ============================================================================
+app.get('/api/dashboard/inbox', (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const filter = String(req.query.filter || 'all').trim();
+    const conversations = db.getInboxConversations(req.user.id, { search, filter, limit: 150 });
+    const allForCounts = (search || filter !== 'all')
+      ? db.getInboxConversations(req.user.id, { search: '', filter: 'all', limit: 300 })
+      : conversations;
+    const awaitingCount = allForCounts.filter(c => c.awaiting_reply).length;
+    return res.status(200).json({
+      success: true,
+      conversations,
+      counts: {
+        total: allForCounts.length,
+        awaiting: awaitingCount,
+        replied: allForCounts.filter(c => c.has_lead_reply).length,
+        paused: allForCounts.filter(c => c.ai_paused === 1).length,
+        qualified: allForCounts.filter(c => c.status === 'qualified').length
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/dashboard/inbox/:leadId/messages', (req, res) => {
+  try {
+    const lead = db.getLeadById(req.params.leadId, req.user.id);
+    if (!lead) {
+      return res.status(404).json({ success: false, error: 'Conversa não encontrada.' });
+    }
+    const messages = db.getInboxMessages(lead.id, req.user.id, req.query.limit || 200);
+    return res.status(200).json({
+      success: true,
+      lead: {
+        ...lead,
+        origin_label: lead.source === 'inbound_official' ? 'Inbound' : 'Lead Orgânico'
+      },
+      messages
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/dashboard/inbox/:leadId/send', async (req, res) => {
+  try {
+    const lead = db.getLeadById(req.params.leadId, req.user.id);
+    if (!lead) {
+      return res.status(404).json({ success: false, error: 'Conversa não encontrada.' });
+    }
+    const text = String(req.body?.text || '').trim();
+    if (!text) {
+      return res.status(400).json({ success: false, error: 'Digite uma mensagem antes de enviar.' });
+    }
+    if (!lead.phone) {
+      return res.status(400).json({ success: false, error: 'Este lead não possui número de WhatsApp cadastrado.' });
+    }
+
+    const connected = getConnectedSessionsForUser(req.user.id);
+    const chipId = connected?.[0]?.id || null;
+    if (!chipId) {
+      return res.status(400).json({ success: false, error: 'Nenhum chip WhatsApp conectado. Conecte um chip pelo QR Code.' });
+    }
+
+    const sendRes = await sendNativeTextMessageForUser(req.user.id, lead.phone, text, chipId);
+    if (!sendRes.success) {
+      return res.status(400).json({ success: false, error: sendRes.error || 'Falha ao enviar mensagem.' });
+    }
+
+    cancelPendingAutoReply(req.user.id, lead.id);
+    const updatedLead = db.setLeadAiPaused(lead.id, true, req.user.id);
+    const msgId = db.addConversationMessage(lead.id, 'assistant', `[Atendimento humano] ${text}`, req.user.id, {
+      senderKind: 'human'
+    });
+
+    appendLog('whatsapp', `Resposta manual enviada pelo painel para lead #${lead.id} (${lead.company_name || lead.phone}) — IA pausada.`, 'success', req.user.id);
+    return res.status(200).json({
+      success: true,
+      lead: updatedLead,
+      message: {
+        id: msgId,
+        role: 'assistant',
+        content: text,
+        sender_kind: 'human',
+        media_url: null,
+        media_type: null,
+        created_at: new Date().toISOString().replace('T', ' ').slice(0, 19)
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post(
+  '/api/dashboard/inbox/:leadId/send-audio',
+  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '15mb' }),
+  async (req, res) => {
+    try {
+      const lead = db.getLeadById(req.params.leadId, req.user.id);
+      if (!lead) {
+        return res.status(404).json({ success: false, error: 'Conversa não encontrada.' });
+      }
+      if (!lead.phone) {
+        return res.status(400).json({ success: false, error: 'Este lead não possui número de WhatsApp cadastrado.' });
+      }
+      const audioBuffer = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!audioBuffer || audioBuffer.length < 256) {
+        return res.status(400).json({ success: false, error: 'Áudio inválido ou muito curto.' });
+      }
+
+      const connected = getConnectedSessionsForUser(req.user.id);
+      const chipId = connected?.[0]?.id || null;
+      if (!chipId) {
+        return res.status(400).json({ success: false, error: 'Nenhum chip WhatsApp conectado. Conecte um chip pelo QR Code.' });
+      }
+
+      const mimeType = String(req.headers['content-type'] || 'audio/webm');
+      const sendRes = await sendNativeAudioMessageForUser(req.user.id, lead.phone, audioBuffer, {
+        mimeType,
+        sessionId: chipId
+      });
+      if (!sendRes.success) {
+        return res.status(400).json({ success: false, error: sendRes.error || 'Falha ao enviar áudio.' });
+      }
+
+      cancelPendingAutoReply(req.user.id, lead.id);
+      const updatedLead = db.setLeadAiPaused(lead.id, true, req.user.id);
+      const msgId = db.addConversationMessage(lead.id, 'assistant', '[Atendimento humano] [Áudio enviado pelo painel]', req.user.id, {
+        mediaUrl: sendRes.mediaUrl,
+        mediaType: 'audio',
+        senderKind: 'human'
+      });
+
+      appendLog('whatsapp', `Áudio PTT enviado pelo painel para lead #${lead.id} (${lead.company_name || lead.phone}) — IA pausada.`, 'success', req.user.id);
+      return res.status(200).json({
+        success: true,
+        lead: updatedLead,
+        message: {
+          id: msgId,
+          role: 'assistant',
+          content: '[Áudio enviado pelo painel]',
+          sender_kind: 'human',
+          media_url: sendRes.mediaUrl,
+          media_type: 'audio',
+          created_at: new Date().toISOString().replace('T', ' ').slice(0, 19)
+        }
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+);
+
+app.get('/api/dashboard/inbox/media/:filename', (req, res) => {
+  try {
+    const rawName = String(req.params.filename || '').trim();
+    if (!/^[a-zA-Z0-9._-]+\.(ogg|webm|mp3|m4a|wav)$/.test(rawName)) {
+      return res.status(400).json({ success: false, error: 'Nome de arquivo inválido.' });
+    }
+    const userMediaDir = path.resolve(getUserMediaDir(req.user.id));
+    const targetPath = path.resolve(userMediaDir, rawName);
+    if (!targetPath.startsWith(userMediaDir + path.sep)) {
+      return res.status(403).json({ success: false, error: 'Acesso negado.' });
+    }
+    if (!fs.existsSync(targetPath)) {
+      return res.status(404).json({ success: false, error: 'Áudio não encontrado.' });
+    }
+    return res.sendFile(targetPath);
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }

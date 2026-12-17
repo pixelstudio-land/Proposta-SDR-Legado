@@ -1,8 +1,13 @@
 import makeWASocket, {
   DisconnectReason,
   useMultiFileAuthState,
-  fetchLatestBaileysVersion
+  fetchLatestBaileysVersion,
+  downloadMediaMessage
 } from '@whiskeysockets/baileys';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import os from 'os';
+import crypto from 'crypto';
 import EventEmitter from 'events';
 import pino from 'pino';
 import QRCode from 'qrcode';
@@ -11,11 +16,50 @@ import fs from 'fs';
 import { settings } from '../../config/settings.js';
 import db from '../database/db.js';
 
+const execFileAsync = promisify(execFile);
+
 const dataRoot = path.dirname(settings.database.path);
 const baseWaSessionsDir = path.join(dataRoot, 'wa_sessions');
+const baseMediaDir = path.join(dataRoot, 'media');
 
 if (!fs.existsSync(baseWaSessionsDir)) {
   fs.mkdirSync(baseWaSessionsDir, { recursive: true });
+}
+if (!fs.existsSync(baseMediaDir)) {
+  fs.mkdirSync(baseMediaDir, { recursive: true });
+}
+
+export function getUserMediaDir(userId) {
+  const dir = path.join(baseMediaDir, `user_${Number(userId)}`);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+export async function convertAudioBufferToOggOpus(inputBuffer, inputExt = 'webm') {
+  const safeExt = String(inputExt || 'webm').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'webm';
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmpIn = path.join(os.tmpdir(), `sdr_in_${Date.now()}_${rand}.${safeExt}`);
+  const tmpOut = path.join(os.tmpdir(), `sdr_out_${Date.now()}_${rand}.ogg`);
+  fs.writeFileSync(tmpIn, inputBuffer);
+  try {
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-i', tmpIn,
+      '-vn',
+      '-ac', '1',
+      '-ar', '48000',
+      '-c:a', 'libopus',
+      '-b:a', '32k',
+      '-f', 'ogg',
+      tmpOut
+    ], { timeout: 25000 });
+    return fs.readFileSync(tmpOut);
+  } finally {
+    try { fs.unlinkSync(tmpIn); } catch (_) {}
+    try { fs.unlinkSync(tmpOut); } catch (_) {}
+  }
 }
 
 /**
@@ -173,7 +217,7 @@ function isBotMessageId(messageId) {
   return sentByBotMessageIds.has(String(messageId));
 }
 
-function cancelPendingAutoReply(userId, leadId) {
+export function cancelPendingAutoReply(userId, leadId) {
   const key = `${Number(userId)}:${Number(leadId)}`;
   const entry = pendingIncomingReplies.get(key);
   if (entry?.timer) {
@@ -410,6 +454,13 @@ export function detectAntiLoopCondition(userId, leadId, incomingText, {
   }
 }
 
+function extractAudioMessageObj(msg) {
+  const m = msg?.message;
+  if (!m) return null;
+  const unwrapped = m.ephemeralMessage?.message || m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m;
+  return unwrapped.audioMessage || null;
+}
+
 export async function handleIncomingWhatsAppUpsert(userId, chipId, upsert, { debounceMs = 5000 } = {}) {
   const uid = Number(userId);
   const sid = Number(chipId);
@@ -439,7 +490,9 @@ export async function handleIncomingWhatsAppUpsert(userId, chipId, upsert, { deb
         db.setLeadAiPaused(lead.id, true, uid);
         const humanText = extractIncomingText(msg);
         if (humanText) {
-          db.addConversationMessage(lead.id, 'assistant', `[Atendimento humano] ${humanText}`, uid);
+          db.addConversationMessage(lead.id, 'assistant', `[Atendimento humano] ${humanText}`, uid, { senderKind: 'human' });
+        } else if (extractAudioMessageObj(msg)) {
+          db.addConversationMessage(lead.id, 'assistant', '[Atendimento humano] [Áudio enviado pelo celular]', uid, { mediaType: 'audio', senderKind: 'human' });
         }
         console.log(`⏸️ [WA Auto-Reply User #${uid}] IA PAUSADA imediatamente para lead #${lead.id} (${phone}) — resposta humana detectada no celular.`);
       }
@@ -447,12 +500,35 @@ export async function handleIncomingWhatsAppUpsert(userId, chipId, upsert, { deb
     }
 
     // 2. Mensagem recebida de contato externo
+    const audioMsgObj = extractAudioMessageObj(msg);
     const text = extractIncomingText(msg);
-    if (!text) continue;
+    if (!text && !audioMsgObj) continue;
 
     // REGRA ESTRITA: só responde leads prospectados pelo sistema
     const lead = db.findLeadByPhone(uid, phone);
     if (!lead || !db.wasLeadProspected(lead, uid)) continue;
+
+    // Se for áudio recebido: baixa e salva para ouvir na aba Atendimento (não aciona OpenAI às cegas)
+    if (audioMsgObj && !text) {
+      let mediaUrl = null;
+      try {
+        const buffer = await downloadMediaMessage(msg, 'buffer', {});
+        if (buffer && buffer.length > 0 && buffer.length <= 15 * 1024 * 1024) {
+          const fileName = `in_${uid}_${lead.id}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.ogg`;
+          fs.writeFileSync(path.join(getUserMediaDir(uid), fileName), buffer);
+          mediaUrl = `/api/dashboard/inbox/media/${fileName}`;
+        }
+      } catch (dlErr) {
+        console.warn(`⚠️ [WA Audio] Não foi possível baixar áudio do lead #${lead.id}: ${dlErr.message}`);
+      }
+      db.addConversationMessage(lead.id, 'user', '[Áudio recebido]', uid, {
+        mediaUrl,
+        mediaType: 'audio',
+        senderKind: 'lead'
+      });
+      console.log(`🎤 [WA Inbox User #${uid}] Áudio recebido salvo para lead #${lead.id} (${phone}).`);
+      continue;
+    }
 
     // Ignora saudações automáticas do WhatsApp Business (evita robô falando com robô)
     if (isAutoGreetingMessage(text)) {
@@ -1190,6 +1266,86 @@ ${directLink}`;
   return sendNativeTextMessageForUser(userId, closerPhone, alertMessage);
 }
 
+export async function sendNativeAudioMessageForUser(userId, phone, audioBuffer, { mimeType = 'audio/webm', sessionId = null } = {}) {
+  const sessionRow = resolveSessionForUser(userId, sessionId);
+  const uid = Number(sessionRow.user_id);
+  const sid = Number(sessionRow.id);
+  const rt = sessions.get(getSessionKey(uid, sid));
+
+  if (sessionRow.status === 'RESTRITO') {
+    return {
+      success: false,
+      statusCode: 403,
+      isRestriction: true,
+      sessionId: sid,
+      sessionName: sessionRow.session_name,
+      error: `Chip "${sessionRow.session_name}" está marcado como RESTRITO.`
+    };
+  }
+
+  if (!rt || !rt.sock || rt.state !== 'CONNECTED') {
+    return {
+      success: false,
+      sessionId: sid,
+      sessionName: sessionRow.session_name,
+      error: 'WhatsApp não está conectado. Escaneie o QR Code no painel.'
+    };
+  }
+
+  try {
+    let jid;
+    if (typeof phone === 'string' && phone.includes('@')) {
+      jid = phone;
+    } else {
+      const clean = normalizePhoneForWhatsApp(phone);
+      if (!clean || clean.length < 10) {
+        throw new Error(`Número de WhatsApp inválido: "${phone}"`);
+      }
+      const check = await checkNumberOnWhatsAppForUser(uid, clean, sid).catch(() => null);
+      jid = check?.exists && check.jid ? check.jid : `${clean}@s.whatsapp.net`;
+    }
+
+    const lowerMime = String(mimeType || 'audio/webm').toLowerCase();
+    let inputExt = 'webm';
+    if (lowerMime.includes('ogg')) inputExt = 'ogg';
+    else if (lowerMime.includes('mp4') || lowerMime.includes('m4a')) inputExt = 'm4a';
+    else if (lowerMime.includes('mpeg') || lowerMime.includes('mp3')) inputExt = 'mp3';
+    else if (lowerMime.includes('wav')) inputExt = 'wav';
+
+    const oggBuffer = await convertAudioBufferToOggOpus(audioBuffer, inputExt);
+    const fileName = `out_${uid}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.ogg`;
+    fs.writeFileSync(path.join(getUserMediaDir(uid), fileName), oggBuffer);
+
+    const result = await rt.sock.sendMessage(jid, {
+      audio: oggBuffer,
+      mimetype: 'audio/ogg; codecs=opus',
+      ptt: true
+    });
+    if (result?.key?.id) {
+      rememberBotMessageId(result.key.id);
+    }
+
+    return {
+      success: true,
+      mediaUrl: `/api/dashboard/inbox/media/${fileName}`,
+      recipient: phone,
+      jid,
+      sessionId: sid,
+      sessionName: sessionRow.session_name,
+      messageId: result?.key?.id
+    };
+  } catch (error) {
+    const statusCode = extractErrorStatusCode(error);
+    return {
+      success: false,
+      statusCode,
+      sessionId: sid,
+      sessionName: sessionRow.session_name,
+      error: `Falha ao enviar áudio WhatsApp: ${error.message}`
+    };
+  }
+}
+
 class WhatsAppBaileysClient {
   initPersistedWhatsAppSessions() {
     return initPersistedWhatsAppSessions();
@@ -1229,6 +1385,10 @@ class WhatsAppBaileysClient {
 
   sendTextMessageForUser(userId, recipientPhone, messageText, sessionId = null) {
     return sendNativeTextMessageForUser(userId, recipientPhone, messageText, sessionId);
+  }
+
+  sendAudioMessageForUser(userId, recipientPhone, audioBuffer, options = {}) {
+    return sendNativeAudioMessageForUser(userId, recipientPhone, audioBuffer, options);
   }
 
   sendSdrAlert(leadData) {
